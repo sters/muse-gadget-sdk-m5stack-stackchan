@@ -1,0 +1,4 @@
+dependencies:
+  # Same pin as components/muse uses for the CoreS3; this only needs its I2C bus.
+  espressif/m5stack_core_s3:
+    version: "4.1.0"

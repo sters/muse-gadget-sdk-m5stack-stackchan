@@ -1,0 +1,3 @@
+# Loaded last, so anything here wins over the StackChan layer and the SDK.
+# The model id stays m5stack-stackchan: it's the same hardware.
+CONFIG_MUSE_DEVICE_GUIDE="guide.md"

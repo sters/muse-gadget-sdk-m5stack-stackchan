@@ -1,2 +1,121 @@
 # muse-m5stack-stackchan
-A custom product integration for m5stack/StackChan/
+
+A custom product integration for [M5Stack StackChan](https://github.com/m5stack/StackChan):
+Muse's [ESP32 Device SDK](https://github.com/facebookincubator/muse-gadget-sdk)
+on the StackChan's CoreS3, with the robot body added. It's also a base layer:
+build your own StackChan firmware on top of it without copying it.
+
+> Built on an SDK made by hackers, for hackers. Unverified on hardware so far;
+> flashing custom firmware can brick boards. Proceed at your own risk.
+
+## What it adds
+
+The SDK's CoreS3 support runs the screen (Muse's avatar), speaker, microphones
+and push-to-talk (PWR). This layer adds the body, through the SDK's
+[product integration](https://github.com/facebookincubator/muse-gadget-sdk/blob/main/esp32/docs/product-integration.md) hooks, so the SDK
+itself is unmodified (`esp32/docs/product-integration.md` in the SDK):
+
+| Muse command | What it does |
+|---|---|
+| `stackchan.look` | Turn the head to a yaw (-128..128) and/or pitch (3..87) at a speed, or relax the servos |
+| `stackchan.motion` | Canned motions: `nod`, `shake`, `happy`, `look_around`, `panic`, `robot` |
+| `stackchan.leds` | The 12 RGB LEDs, per side: `solid`, `pulse`, `blink` or `rainbow`, with an optional duration |
+| `stackchan.status` | Head position, the motion playing, which parts answered, head pats and strokes |
+
+Patting the head is handled on the device: a small wiggle and a pink glow.
+[`guide.md`](guide.md) tells Muse how to use the commands.
+
+Not supported yet: the camera, IR and NFC.
+
+## Layout
+
+| Path | |
+|---|---|
+| `stackchan.cmake` | the layer: include it before `project()`. It also fetches the Muse SDK into `.muse-sdk/` |
+| `CMakeLists.txt` | the plain StackChan firmware, built from this directory |
+| `sdkconfig.stackchan` | this layer's settings, after the SDK's CoreS3 overlay |
+| `components/stackchan_body/` | the body driver, its wire formats, and the commands (`integration/`) |
+| `examples/my-stackchan/` | a firmware of your own on this layer |
+| `tests/` | host tests |
+
+## Build
+
+ESP-IDF v6.0.3, as the SDK requires (its `esp32/AGENTS.md`), and git.
+
+```sh
+git clone https://github.com/sters/muse-gadget-sdk-m5stack-stackchan
+cd muse-gadget-sdk-m5stack-stackchan
+idf.py -B build set-target esp32s3
+idf.py -B build menuconfig     # set CONFIG_GADGET_SDK_TOKEN (gadgets.muse.ai > Account > SDK tokens)
+idf.py -B build build
+idf.py -B build -p PORT flash monitor
+```
+
+Pairing works as on any SDK gadget: the Muse app, Settings > Devices, with
+Developer mode on. The body (servos, LEDs, head touch) starts the first time
+the device connects to Muse.
+
+### The SDK always follows upstream `main`
+
+> [!WARNING]
+> The Muse SDK isn't vendored or pinned. Every CMake configure fetches the
+> latest [upstream](https://github.com/facebookincubator/muse-gadget-sdk)
+> `main` into `.muse-sdk/` (gitignored, shared by every firmware on this
+> layer). The same commit of this repository can build differently, or stop
+> building, from one day to the next when the SDK changes, including the
+> product integration hooks this layer depends on. This layer was written
+> against SDK commit `e8d2c98`.
+
+- The configure log names the SDK commit used: `StackChan: Muse SDK at <hash> <date> <subject>`.
+  Note it with any firmware you keep or report a problem against.
+- `idf.py build` reconfigures only when CMake files change. To pick up a newer
+  SDK, run `idf.py -B build reconfigure`.
+- Offline, the copy already in `.muse-sdk/` is used, with a warning.
+- To hold a version, pass a branch, tag or commit:
+  `idf.py -B build -DSTACKCHAN_SDK_REF=e8d2c98b7a40d8298f7d69f2fe50160da38b2002 reconfigure`.
+  It stays in the build's CMake cache until you change it.
+- To build on an SDK checkout of your own (a fork, local changes), pass
+  `-DGADGET_SDK_DIR=/path/to/muse-gadget-sdk/esp32`: nothing is fetched.
+
+## Your own firmware on this layer
+
+The layering is `your firmware > this layer > the SDK`. Each level stacks:
+
+- **Settings:** `STACKCHAN_OVERLAYS` load after this layer's, so they win.
+- **Commands:** the SDK has one product hook. Your control component takes it
+  and chains to this layer's first, so `stackchan.*` stay and yours are added.
+- **Driver:** your code calls `stackchan_body.h` (`stackchan_body_look()`,
+  `_motion()`, `_leds()`, `_status()`).
+- **Guide:** one file per firmware; start from this layer's.
+
+Start from [`examples/my-stackchan`](examples/my-stackchan): copy it into a
+repository of yours with this one as a submodule, and change the include path
+in its `CMakeLists.txt`. It adds `my.greet` (a nod and warm LEDs).
+
+```cmake
+set(STACKCHAN_OVERLAYS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.mine")
+set(PRODUCT_CONTROL_COMPONENT my_control)
+set(PRODUCT_CONTROL_EXTENSION_HEADER my_control.h)
+set(PRODUCT_CONTROL_EXTENSION_IMPL my_control.inc)
+include(path/to/stackchan.cmake)
+project(my-stackchan)
+stackchan_validate()
+```
+
+What no layer can change: the SDK's OTA, BLE, pairing and partitions, and the
+8 KB limit on `link.register` that every layer's commands share.
+
+## Tests
+
+```sh
+python -m unittest discover -s tests
+```
+
+They need a C compiler (`CC`) for the wire-format checks.
+
+## License
+
+MIT, see [`LICENSE`](LICENSE). Parts follow M5Stack's StackChan firmware
+(MIT), as [`NOTICE`](NOTICE) says. The SDK fetched into `.muse-sdk/` is Apache-2.0 under its
+own terms, and pairing a gadget needs an SDK token and the
+[Gadget SDK Terms](https://gadgets.muse.ai/sdk-terms).

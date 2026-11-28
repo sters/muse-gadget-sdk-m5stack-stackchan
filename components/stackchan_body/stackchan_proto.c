@@ -1,0 +1,277 @@
+/*
+ * See stackchan_proto.h for where these values come from (M5Stack's StackChan
+ * firmware, MIT License, Copyright (c) 2026 M5Stack Technology CO LTD).
+ */
+#include "stackchan_proto.h"
+
+#include <math.h>
+#include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+#define SCS_DEG_PER_STEP 0.3125f
+#define SWIPE_THRESHOLD 40
+
+enum { TOUCH_IDLE, TOUCH_TOUCHED, TOUCH_SWIPING };
+
+const stackchan_axis_t STACKCHAN_YAW = { .id = 1, .zero_raw = 460, .min_deg = -128.0f, .max_deg = 128.0f };
+/* M5 keeps pitch 3 degrees off either end of its 0..90 travel. */
+const stackchan_axis_t STACKCHAN_PITCH = { .id = 2, .zero_raw = 620, .min_deg = 3.0f, .max_deg = 87.0f };
+
+static uint8_t scs_sum(const uint8_t *p, size_t n)
+{
+    uint8_t sum = 0;
+    for (size_t i = 0; i < n; i++) {
+        sum += p[i];
+    }
+    return (uint8_t)~sum;
+}
+
+size_t scs_build(uint8_t *out, uint8_t id, uint8_t inst, const uint8_t *params, size_t n_params)
+{
+    size_t len = 6 + n_params;
+    if (len > SCS_PACKET_MAX) {
+        return 0;
+    }
+    out[0] = 0xFF;
+    out[1] = 0xFF;
+    out[2] = id;
+    out[3] = (uint8_t)(n_params + 2);
+    out[4] = inst;
+    if (n_params) {
+        memcpy(out + 5, params, n_params);
+    }
+    out[len - 1] = scs_sum(out + 2, len - 3);
+    return len;
+}
+
+int scs_parse_status(const uint8_t *pkt, size_t len, uint8_t id, size_t n)
+{
+    if (len != 6 + n || pkt[0] != 0xFF || pkt[1] != 0xFF || pkt[2] != id || pkt[3] != n + 2) {
+        return -1;
+    }
+    if (scs_sum(pkt + 2, len - 3) != pkt[len - 1]) {
+        return -1;
+    }
+    return pkt[4];
+}
+
+float stackchan_clamp_deg(const stackchan_axis_t *axis, float deg)
+{
+    if (!(deg >= axis->min_deg)) {   /* NaN clamps low too */
+        return axis->min_deg;
+    }
+    return deg > axis->max_deg ? axis->max_deg : deg;
+}
+
+int stackchan_deg_to_raw(const stackchan_axis_t *axis, float deg)
+{
+    int raw = axis->zero_raw + (int)lroundf(stackchan_clamp_deg(axis, deg) / SCS_DEG_PER_STEP);
+    if (raw < STACKCHAN_RAW_MIN) {
+        return STACKCHAN_RAW_MIN;
+    }
+    return raw > STACKCHAN_RAW_MAX ? STACKCHAN_RAW_MAX : raw;
+}
+
+float stackchan_raw_to_deg(const stackchan_axis_t *axis, int raw)
+{
+    return (float)(raw - axis->zero_raw) * SCS_DEG_PER_STEP;
+}
+
+float stackchan_step_toward(float cur, float target, float max_step)
+{
+    if (target > cur + max_step) {
+        return cur + max_step;
+    }
+    if (target < cur - max_step) {
+        return cur - max_step;
+    }
+    return target;
+}
+
+/* Yaw swings and timings are M5's DanceModifier sequences (dance.h), its
+ * tenths of a degree in degrees. Their pitch values fall outside the travel
+ * that hal_servo.cpp allows, so pitch here is ours, around the 15 degree rest. */
+#define KEEP NAN
+static const stackchan_keyframe_t NOD[] = {
+    { 0, 30, 120, 350 }, { KEEP, 5, 160, 350 }, { KEEP, 28, 160, 350 }, { KEEP, 5, 160, 350 }, { KEEP, 15, 90, 400 },
+};
+static const stackchan_keyframe_t SHAKE[] = {
+    { -25, KEEP, 180, 350 }, { 25, KEEP, 220, 450 }, { -25, KEEP, 220, 450 }, { 25, KEEP, 220, 450 }, { 0, KEEP, 150, 400 },
+};
+static const stackchan_keyframe_t HAPPY[] = {
+    { 0, 15, 60, 500 }, { 30, 20, 60, 800 }, { -30, 20, 60, 800 }, { 30, 20, 60, 800 }, { -30, 20, 60, 800 },
+    { 0, 15, 60, 500 },
+};
+static const stackchan_keyframe_t LOOK_AROUND[] = {
+    { 0, 15, 60, 1000 }, { 60, 15, 45, 2000 }, { -60, 15, 45, 2000 }, { 0, 40, 45, 1500 }, { 0, 15, 60, 1000 },
+};
+static const stackchan_keyframe_t PANIC[] = {
+    { 0, 15, 300, 100 }, { 20, 25, 300, 100 }, { -20, 5, 300, 100 }, { 20, 25, 300, 100 }, { -20, 5, 300, 100 },
+    { 20, 25, 300, 100 }, { 0, 15, 60, 500 },
+};
+static const stackchan_keyframe_t ROBOT[] = {
+    { 0, 15, 150, 500 }, { 45, 15, 240, 400 }, { 45, 35, 240, 400 }, { -45, 35, 240, 600 }, { -45, 15, 240, 400 },
+    { 0, 15, 240, 400 },
+};
+#undef KEEP
+
+#define MOTION(name, frames) { name, frames, sizeof(frames) / sizeof(frames[0]) }
+const stackchan_motion_t STACKCHAN_MOTIONS[] = {
+    MOTION("nod", NOD),
+    MOTION("shake", SHAKE),
+    MOTION("happy", HAPPY),
+    MOTION("look_around", LOOK_AROUND),
+    MOTION("panic", PANIC),
+    MOTION("robot", ROBOT),
+};
+#undef MOTION
+const int STACKCHAN_MOTION_COUNT = sizeof(STACKCHAN_MOTIONS) / sizeof(STACKCHAN_MOTIONS[0]);
+
+const stackchan_motion_t *stackchan_motion_find(const char *name)
+{
+    for (int i = 0; name && i < STACKCHAN_MOTION_COUNT; i++) {
+        if (strcmp(STACKCHAN_MOTIONS[i].name, name) == 0) {
+            return &STACKCHAN_MOTIONS[i];
+        }
+    }
+    return NULL;
+}
+
+uint16_t stackchan_rgb565(uint8_t r, uint8_t g, uint8_t b)
+{
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+static const char *const LED_EFFECTS[STACKCHAN_LED_EFFECT_COUNT] = { "solid", "pulse", "blink", "rainbow" };
+
+const char *stackchan_led_effect_name(stackchan_led_effect_t effect)
+{
+    return effect < STACKCHAN_LED_EFFECT_COUNT ? LED_EFFECTS[effect] : "solid";
+}
+
+int stackchan_led_effect_find(const char *name)
+{
+    for (int i = 0; name && i < STACKCHAN_LED_EFFECT_COUNT; i++) {
+        if (strcmp(LED_EFFECTS[i], name) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static uint8_t scale(uint8_t v, float k)
+{
+    return (uint8_t)lroundf(v * k);
+}
+
+void stackchan_led_effect_color(stackchan_led_effect_t effect, const uint8_t base[3], uint32_t t_ms,
+                                uint8_t out[3])
+{
+    switch (effect) {
+    case STACKCHAN_LED_PULSE: {
+        /* 10% to 100%, so it never quite goes out. */
+        float k = 0.55f - 0.45f * cosf(2.0f * (float)M_PI * (float)(t_ms % 2000) / 2000.0f);
+        for (int i = 0; i < 3; i++) {
+            out[i] = scale(base[i], k);
+        }
+        return;
+    }
+    case STACKCHAN_LED_BLINK: {
+        bool on = (t_ms % 1000) < 500;
+        for (int i = 0; i < 3; i++) {
+            out[i] = on ? base[i] : 0;
+        }
+        return;
+    }
+    case STACKCHAN_LED_RAINBOW: {
+        uint8_t level = base[0];
+        if (base[1] > level) level = base[1];
+        if (base[2] > level) level = base[2];
+        float h = (float)(t_ms % 3000) / 500.0f;   /* 0..6, one sextant each */
+        int sextant = (int)h;
+        float f = h - (float)sextant;
+        uint8_t up = scale(level, f), down = scale(level, 1.0f - f);
+        const uint8_t rgb[6][3] = {
+            { level, up, 0 }, { down, level, 0 }, { 0, level, up },
+            { 0, down, level }, { up, 0, level }, { level, 0, down },
+        };
+        memcpy(out, rgb[sextant % 6], 3);
+        return;
+    }
+    default:
+        memcpy(out, base, 3);
+        return;
+    }
+}
+
+const char *stackchan_gesture_name(stackchan_gesture_t gesture)
+{
+    switch (gesture) {
+    case STACKCHAN_GESTURE_PRESS:
+        return "press";
+    case STACKCHAN_GESTURE_RELEASE:
+        return "release";
+    case STACKCHAN_GESTURE_SWIPE_FORWARD:
+        return "swipe_forward";
+    case STACKCHAN_GESTURE_SWIPE_BACKWARD:
+        return "swipe_backward";
+    default:
+        return "none";
+    }
+}
+
+void stackchan_touch_zones(uint8_t output, uint8_t zones[3])
+{
+    for (int i = 0; i < 3; i++) {
+        zones[i] = (output >> (2 * i)) & 0x03;
+    }
+}
+
+/* -100 (zone 0) .. 100 (zone 2), weighted by intensity. */
+static int touch_position(const uint8_t zones[3])
+{
+    int total = zones[0] + zones[1] + zones[2];
+    return total ? (zones[2] - zones[0]) * 100 / total : 0;
+}
+
+void stackchan_touch_reset(stackchan_touch_tracker_t *t)
+{
+    t->state = TOUCH_IDLE;
+    t->start_pos = 0;
+}
+
+stackchan_gesture_t stackchan_touch_update(stackchan_touch_tracker_t *t, const uint8_t zones[3])
+{
+    bool touched = zones[0] || zones[1] || zones[2];
+    switch (t->state) {
+    case TOUCH_IDLE:
+        if (touched) {
+            t->state = TOUCH_TOUCHED;
+            t->start_pos = touch_position(zones);
+            return STACKCHAN_GESTURE_PRESS;
+        }
+        break;
+    case TOUCH_TOUCHED: {
+        if (!touched) {
+            t->state = TOUCH_IDLE;
+            return STACKCHAN_GESTURE_RELEASE;
+        }
+        int delta = touch_position(zones) - t->start_pos;
+        if (delta > SWIPE_THRESHOLD || delta < -SWIPE_THRESHOLD) {
+            t->state = TOUCH_SWIPING;
+            return delta > 0 ? STACKCHAN_GESTURE_SWIPE_FORWARD : STACKCHAN_GESTURE_SWIPE_BACKWARD;
+        }
+        break;
+    }
+    case TOUCH_SWIPING:
+        if (!touched) {
+            t->state = TOUCH_IDLE;
+            return STACKCHAN_GESTURE_RELEASE;
+        }
+        break;
+    }
+    return STACKCHAN_GESTURE_NONE;
+}
