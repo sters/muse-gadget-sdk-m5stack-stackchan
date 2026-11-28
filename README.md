@@ -36,6 +36,7 @@ Not supported yet: the camera, IR and NFC.
 | `sdkconfig.stackchan` | this layer's settings, after the SDK's CoreS3 overlay |
 | `components/stackchan_body/` | the body driver, its wire formats, and the commands (`integration/`) |
 | `examples/my-stackchan/` | a firmware of your own on this layer |
+| `scripts/wsl/` | set up ESP-IDF in WSL, build there, flash from Windows |
 | `tests/` | host tests |
 
 ## Build
@@ -50,6 +51,43 @@ idf.py -B build menuconfig     # set CONFIG_GADGET_SDK_TOKEN (gadgets.muse.ai > 
 idf.py -B build build
 idf.py -B build -p PORT flash monitor
 ```
+
+The image is about 2.2 MB, in the SDK's 4 MB app slot (`partitions_muse.csv`).
+
+### On Windows, with WSL
+
+ESP-IDF builds many times faster in WSL than on Windows or in Docker. The
+scripts in `scripts/wsl/` keep the repository on the Windows side and build
+on WSL's own disk; flashing goes through Windows, where the COM port is.
+
+1. Once, in WSL (Ubuntu 24.04 tested). Everything goes into your home
+   directory, no sudo: uv and its Python 3.12, ESP-IDF v6.0.3 in
+   `~/esp/esp-idf-v6.0.3`, and ccache with a 10 GB cache.
+
+   ```sh
+   bash scripts/wsl/setup.sh
+   ```
+
+   It stops and prints the `apt-get` line if git, rsync, curl, tar, xz or
+   libusb is missing.
+
+2. Once, in Windows: `python -m pip install esptool` for flashing.
+
+3. Then, from Windows PowerShell in the repository:
+
+   ```powershell
+   scripts\wsl\build.ps1 -Menuconfig                 # once: set CONFIG_GADGET_SDK_TOKEN
+   scripts\wsl\build.ps1                             # build and flash to COM3
+   scripts\wsl\build.ps1 -NoFlash                    # build only
+   scripts\wsl\build.ps1 -Project examples/my-stackchan -Port COM5
+   ```
+
+   Or `bash scripts/wsl/build.sh [-p PROJECT] [ACTION]` inside WSL.
+
+Each build copies only changed files to `~/stackchan-build/<repository>/`,
+where the build directories, their `sdkconfig` (with your token) and the
+fetched SDK stay between runs. The first build takes about 1.5 minutes, a
+rebuild after a change a few seconds.
 
 Pairing works as on any SDK gadget: the Muse app, Settings > Devices, with
 Developer mode on. The body (servos, LEDs, head touch) starts the first time
