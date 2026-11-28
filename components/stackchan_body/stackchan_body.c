@@ -525,6 +525,10 @@ static void body_task(void *arg)
                 stackchan_touch_zones(out, zones);
                 gesture = stackchan_touch_update(&tracker, zones);
                 touch_read = true;
+                if (gesture != STACKCHAN_GESTURE_NONE) {
+                    ESP_LOGD(TAG, "touch 0x%02x -> %s (motion %s)", out, stackchan_gesture_name(gesture),
+                             b.motion ? b.motion->name : "none");
+                }
             }
         }
         if (gesture == STACKCHAN_GESTURE_PRESS) {
