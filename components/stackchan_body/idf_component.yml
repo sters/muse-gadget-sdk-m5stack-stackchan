@@ -1,4 +1,8 @@
 dependencies:
-  # Same pin as components/muse uses for the CoreS3; this only needs its I2C bus.
+  # Same pin as the SDK's components/muse uses for the CoreS3: its I2C bus,
+  # and its camera bring-up (esp_video, public through it).
   espressif/m5stack_core_s3:
     version: "4.1.0"
+  # Software JPEG: the S3 has no JPEG encoder.
+  espressif/esp_new_jpeg:
+    version: "1.0.2"

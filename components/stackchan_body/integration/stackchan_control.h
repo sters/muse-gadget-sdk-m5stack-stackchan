@@ -11,8 +11,16 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "mbedtls/base64.h"
 #include "stackchan_body.h"
+#include "stackchan_camera.h"
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+#include "mg_ble.h"
+#endif
 
 static void stackchan_register_commands(cJSON *commands);
 static bool stackchan_invoke(const char *command, cJSON *params, noise_ctrl_session_generation_t generation,

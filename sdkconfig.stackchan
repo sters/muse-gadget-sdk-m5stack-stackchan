@@ -3,3 +3,19 @@
 # hardware that works differently (the SDK's protocols/DEVICE.md).
 CONFIG_MUSE_DEVICE_MODEL_ID="m5stack-stackchan"
 CONFIG_MUSE_DEVICE_MODEL_NAME="M5Stack StackChan"
+
+# camera.capture: the CoreS3's GC0308 through the BSP's esp_video, 320x240 YUYV.
+CONFIG_CAMERA_GC0308=y
+CONFIG_CAMERA_GC0308_AUTO_DETECT_DVP_INTERFACE_SENSOR=y
+CONFIG_CAMERA_GC0308_DVP_YUV422_YUYV_320X240_20FPS=y
+CONFIG_CAMERA_GC0308_DVP_YUV422_YUYV_640X480_16FPS=n
+CONFIG_CAMERA_GC0308_DVP_DEFAULT_FMT_YUV422_YUYV_320X240_20FPS=y
+CONFIG_ESP_VIDEO_ENABLE_DVP_VIDEO_DEVICE=y
+# The DVP's DMA receive buffer comes from internal RAM, where the Muse UI
+# leaves about 18 KB in one block: the 32 KB default fails to allocate. With
+# 12 KB, 640x480 at 16 fps (10 MB/s) overran it on hardware ("D-ISR OVF",
+# frames torn in bands), so the camera runs at 320x240, a third of the data.
+# 12 KB halves to 6144 bytes, which divides a 320x240 YUYV frame exactly.
+CONFIG_CAM_CTRL_DVP_DMA_BUFFER_SIZE=12288
+# Its receive-path logging costs enough CPU to drop more data.
+CONFIG_CAM_CTRL_DVP_LOG_ENABLE=n

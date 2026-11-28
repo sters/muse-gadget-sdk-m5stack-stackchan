@@ -21,11 +21,18 @@ itself is unmodified (`esp32/docs/product-integration.md` in the SDK):
 | `stackchan.motion` | Canned motions: `nod`, `shake`, `happy`, `look_around`, `panic`, `robot` |
 | `stackchan.leds` | The 12 RGB LEDs, per side: `solid`, `pulse`, `blink` or `rainbow`, with an optional duration |
 | `stackchan.status` | Head position, the motion playing, which parts answered, head pats and strokes |
+| `camera.capture` | A 320x240 JPEG from the CoreS3's camera (GC0308), the same command and result as the SDK's camera boards. About 2 s |
 
 Patting the head is handled on the device: a small wiggle and a pink glow.
 [`guide.md`](guide.md) tells Muse how to use the commands.
 
-Not supported yet: the camera, IR and NFC.
+Not supported yet: IR and NFC.
+
+The camera's DMA buffer comes from internal RAM, of which the Muse UI leaves
+little, so `sdkconfig.stackchan` shrinks it to 12 KB
+(`CONFIG_CAM_CTRL_DVP_DMA_BUFFER_SIZE`). A build directory configured before a
+change to the layer's settings keeps its old `sdkconfig`: delete
+`build/sdkconfig` (it holds your SDK token, so set that again) and rebuild.
 
 ## Layout
 

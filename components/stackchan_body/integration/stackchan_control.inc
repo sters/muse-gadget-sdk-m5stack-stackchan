@@ -60,6 +60,84 @@ static void stackchan_register_commands(cJSON *commands) {
                 "The head's yaw and pitch, the motion playing, which body parts answered, and head touches: pats "
                 "and strokes since boot, the last gesture and its age in seconds.",
                 nullptr, nullptr);
+
+    /* The SDK's own camera.capture is only built for its camera boards, so
+     * the CoreS3 takes the same name and result shape. */
+    add_command(commands, "camera.capture",
+                "Capture one still 320x240 JPEG frame from the camera in the face, above the screen. "
+                "The frame is returned as base64 only when this command is explicitly invoked.",
+                nullptr, nullptr);
+    cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", 30000);
+}
+
+/* What the SDK's camera_output_ok() checks: frames go only to a connection
+ * that has proven the device's token. */
+static bool stackchan_camera_output_ok(void) {
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+    return mg_ble_output_ok();
+#else
+    return true;
+#endif
+}
+
+typedef struct {
+    noise_ctrl_session_generation_t generation;
+    char *request_id;
+} stackchan_camera_job_t;
+
+static void stackchan_camera_task(void *arg) {
+    stackchan_camera_job_t *job = (stackchan_camera_job_t *)arg;
+    uint8_t *jpeg = nullptr;
+    size_t len = 0;
+    const char *error = nullptr;
+    bool ok = stackchan_camera_capture(&jpeg, &len, &error);
+    if (ok && !stackchan_camera_output_ok()) {
+        ok = false;
+        error = "camera output needs this connection's token proof";
+    }
+    char *b64 = nullptr;
+    if (ok) {
+        size_t cap = (len + 2) / 3 * 4 + 1, b64_len = 0;
+        b64 = (char *)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!b64 || mbedtls_base64_encode((unsigned char *)b64, cap, &b64_len, jpeg, len) != 0) {
+            ok = false;
+            error = "camera memory allocation failed";
+        }
+    }
+    free(jpeg);
+    cJSON *result = cJSON_CreateObject();
+    cJSON_AddBoolToObject(result, "ok", ok);
+    if (ok) {
+        cJSON *payload = cJSON_AddObjectToObject(result, "payload");
+        cJSON_AddStringToObject(payload, "format", "jpeg-base64");
+        cJSON_AddStringToObject(payload, "data_base64", b64);
+    } else {
+        cJSON *failure = cJSON_AddObjectToObject(result, "error");
+        cJSON_AddStringToObject(failure, "code", "camera_capture_failed");
+        cJSON_AddStringToObject(failure, "message", error ? error : "camera capture failed");
+    }
+    free(b64);
+    queue_result(job->generation, job->request_id, result);
+    free(job->request_id);
+    free(job);
+    vTaskDelete(nullptr);
+}
+
+/* True when the job owns the reply; false means reply with the error now. */
+static bool stackchan_camera_start(noise_ctrl_session_generation_t generation, const char *request_id) {
+    if (!stackchan_camera_output_ok()) return false;
+    stackchan_camera_job_t *job = (stackchan_camera_job_t *)calloc(1, sizeof(*job));
+    if (!job || !(job->request_id = strdup(request_id))) {
+        free(job);
+        return false;
+    }
+    job->generation = generation;
+    if (xTaskCreate(stackchan_camera_task, "camera_capture", 8192, job, 4, nullptr) != pdPASS) {
+        free(job->request_id);
+        free(job);
+        return false;
+    }
+    return true;
 }
 
 static cJSON *stackchan_error(const char *message) {
@@ -242,6 +320,11 @@ static bool stackchan_invoke(const char *command, cJSON *params, noise_ctrl_sess
     else if (!strcmp(command, "stackchan.motion")) result = stackchan_motion(params);
     else if (!strcmp(command, "stackchan.leds")) result = stackchan_leds(params);
     else if (!strcmp(command, "stackchan.status")) result = stackchan_status_result();
+    else if (!strcmp(command, "camera.capture")) {
+        if (stackchan_camera_start(generation, request_id)) return true;
+        result = stackchan_error(stackchan_camera_output_ok() ? "can't start the capture"
+                                                              : "camera output needs this connection's token proof");
+    }
     else return false;
     queue_result(generation, request_id, result);
     return true;
