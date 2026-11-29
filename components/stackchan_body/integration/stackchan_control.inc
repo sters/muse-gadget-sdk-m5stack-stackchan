@@ -64,7 +64,6 @@ static void stackchan_register_commands(cJSON *commands) {
     cJSON_AddItemToObject(play_req, "path", string_param("A sound file on the microSD card"));
     add_command(commands, "audio.play", "Play a sound file (WAV, MP3, Ogg Opus/Vorbis, FLAC, AAC) on the speaker.",
                 play_req, nullptr);
-    cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "audio.play"), "timeout_ms", 90000);
     add_command(commands, "audio.stop", "Stop the sound audio.play is playing.", nullptr, nullptr);
 }
 
@@ -584,10 +583,9 @@ static bool stackchan_sd_start(const char *command, cJSON *params, noise_ctrl_se
  * The SDK's voice task owns the speaker and has no way to take other sound,
  * so this plays with muse_audio_write() only while that task leaves the
  * speaker alone: not while Muse speaks (between a turn's messages it keeps
- * writing silence), not while the user talks, never in a live call. A
- * request made while Muse is speaking waits for the turn to end; one made
- * before it speaks plays at once and answers when done, which also holds
- * Muse's next words back until the sound is over. */
+ * writing silence), not while the user talks, never in a live call. So
+ * audio.play answers at once and the sound waits for the turn to end: it
+ * always comes after Muse's voice, whenever in the turn Muse asked. */
 
 /* Read whole into PSRAM first: the card shares the LCD's bus, and holding it
  * for the playback would freeze the screen. */
@@ -595,6 +593,7 @@ static bool stackchan_sd_start(const char *command, cJSON *params, noise_ctrl_se
 #define STACKCHAN_AUDIO_LOAD_PIECE (64 * 1024)
 #define STACKCHAN_AUDIO_PLAY_MAX_S 60
 #define STACKCHAN_AUDIO_WAIT_MAX_S 120
+#define STACKCHAN_AUDIO_IDLE_TICKS 5   /* x 100 ms */
 
 extern const uint8_t stackchan_shutter_start[] asm("_binary_camera_shutter_ogg_start");
 extern const uint8_t stackchan_shutter_end[] asm("_binary_camera_shutter_ogg_end");
@@ -675,20 +674,6 @@ static uint8_t *stackchan_audio_load(const char *path, size_t *len, const char *
     return data;
 }
 
-static cJSON *stackchan_audio_result(const char *path, bool ok, const stackchan_audio_info_t *info,
-                                     const char *error) {
-    if (!ok) return stackchan_error(error ? error : "playback failed");
-    cJSON *payload;
-    cJSON *result = stackchan_ok(&payload);
-    cJSON_AddStringToObject(payload, "path", path);
-    cJSON_AddStringToObject(payload, "format", info->format);
-    cJSON_AddNumberToObject(payload, "sample_rate", info->sample_rate);
-    cJSON_AddNumberToObject(payload, "channels", info->channels);
-    cJSON_AddNumberToObject(payload, "played_s", roundf(info->frames_out * 10.0f / MUSE_AUDIO_RATE) / 10);
-    cJSON_AddBoolToObject(payload, "stopped_early", info->stopped);
-    return result;
-}
-
 static void stackchan_audio_run(stackchan_audio_job_t *job) {
     stackchan_audio_info_t info = {};
     const char *error = nullptr;
@@ -705,28 +690,32 @@ static void stackchan_audio_run(stackchan_audio_job_t *job) {
         queue_result(job->generation, job->request_id, stackchan_error(error));
         return;
     }
-    if (muse_voice_in_call() || muse_voice_resting()) {
+    stackchan_audio_kind_t kind = stackchan_audio_kind(data, len);
+    if (muse_voice_in_call() || muse_voice_resting() || kind == STACKCHAN_AUDIO_UNKNOWN) {
         queue_result(job->generation, job->request_id,
-                     stackchan_error(muse_voice_in_call() ? "can't play during a live call"
-                                                          : "the speaker is off while the device sleeps"));
-    } else if (stackchan_speaker_free()) {
-        bool ok = stackchan_audio_play(data, len, &info, &error);
-        queue_result(job->generation, job->request_id, stackchan_audio_result(job->path, ok, &info, error));
-    } else {
-        cJSON *payload;
-        cJSON *result = stackchan_ok(&payload);
-        cJSON_AddStringToObject(payload, "path", job->path);
-        cJSON_AddBoolToObject(payload, "queued", true);
-        cJSON_AddStringToObject(payload, "plays", "when this turn ends");
-        queue_result(job->generation, job->request_id, result);
-        int64_t until = esp_timer_get_time() + (int64_t)STACKCHAN_AUDIO_WAIT_MAX_S * 1000000;
-        while (!stackchan_audio_stop.load() && esp_timer_get_time() < until &&
-               (muse_state_mode(nullptr) != MUSE_MODE_IDLE || muse_voice_in_call())) {
-            vTaskDelay(pdMS_TO_TICKS(100));
-        }
-        if (!stackchan_audio_stop.load() && esp_timer_get_time() < until && !muse_voice_resting()) {
-            stackchan_audio_play(data, len, &info, &error);
-        }
+                     stackchan_error(muse_voice_in_call()    ? "can't play during a live call"
+                                     : muse_voice_resting() ? "the speaker is off while the device sleeps"
+                                                            : "not a WAV, MP3, Ogg (Opus or Vorbis), FLAC, AAC or M4A file"));
+        free(data);
+        return;
+    }
+    cJSON *payload;
+    cJSON *result = stackchan_ok(&payload);
+    cJSON_AddStringToObject(payload, "path", job->path);
+    cJSON_AddStringToObject(payload, "format", stackchan_audio_kind_name(kind));
+    cJSON_AddBoolToObject(payload, "queued", true);
+    cJSON_AddStringToObject(payload, "plays", "after your reply, when this turn ends");
+    queue_result(job->generation, job->request_id, result);
+    /* Idle for a moment, not just once: the reply after this answer hasn't
+     * necessarily started yet. */
+    int64_t until = esp_timer_get_time() + (int64_t)STACKCHAN_AUDIO_WAIT_MAX_S * 1000000;
+    int idle_ticks = 0;
+    while (!stackchan_audio_stop.load() && esp_timer_get_time() < until && idle_ticks < STACKCHAN_AUDIO_IDLE_TICKS) {
+        idle_ticks = muse_state_mode(nullptr) == MUSE_MODE_IDLE && !muse_voice_in_call() ? idle_ticks + 1 : 0;
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    if (!stackchan_audio_stop.load() && esp_timer_get_time() < until && !muse_voice_resting()) {
+        stackchan_audio_play(data, len, &info, &error);
     }
     free(data);
 }

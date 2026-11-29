@@ -23,7 +23,7 @@ itself is unmodified (`esp32/docs/product-integration.md` in the SDK):
 | `stackchan.status` | Head position, the motion playing, which parts answered, head pats and strokes |
 | `camera.capture` | A 320x240 JPEG from the CoreS3's camera (GC0308), the same command and result as the SDK's camera boards, with a shutter sound. About 2 s |
 | `sd.list`, `sd.read`, `sd.write`, `sd.delete` | Files on the microSD card, in chunks of up to 8 KB |
-| `audio.play`, `audio.stop` | Play a sound file from the microSD card (WAV, MP3, Ogg Opus/Vorbis, FLAC, AAC, M4A; up to 2 MB, 60 s) |
+| `audio.play`, `audio.stop` | Play a sound file from the microSD card after Muse's reply (WAV, MP3, Ogg Opus/Vorbis, FLAC, AAC, M4A; up to 2 MB, 60 s) |
 | `stackchan.help` | The details of each command above, so their registered descriptions stay short |
 
 Patting the head is handled on the device: a small wiggle and a pink glow.
@@ -34,9 +34,10 @@ Not supported yet: IR and NFC.
 `audio.play` decodes with Espressif's
 [esp_audio_codec](https://components.espressif.com/components/espressif/esp_audio_codec)
 (MP3 with the SDK's minimp3) and resamples to the speaker's 16 kHz mono. The
-SDK has no way to mix other sound into Muse's voice, so a sound plays only
-while Muse isn't speaking: asked before Muse speaks in a turn, it plays at
-once; asked after, it waits for the turn to end.
+SDK has no way to mix other sound into Muse's voice, and no way to keep the
+voice from playing, so a sound always plays after Muse's voice, when the turn
+ends; `audio.play` answers at once, before it's heard. Turning the speaker
+off in Settings mutes both.
 
 The camera's DMA buffer comes from internal RAM, of which the Muse UI leaves
 little, so `sdkconfig.stackchan` shrinks it to 12 KB

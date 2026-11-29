@@ -86,10 +86,10 @@ const stackchan_help_t STACKCHAN_HELP[] = {
       "path (required): a sound file on the microSD card, as the sd.* commands take it, up to 2 MB: WAV, "
       "MP3, Ogg Opus (.opus/.ogg), Ogg Vorbis, FLAC, AAC (ADTS) or M4A, any sample rate, mono or stereo "
       "(mixed down; the speaker is mono 16 kHz). The format comes from the file's contents, not its name.\n"
-      "Muse's voice shares the speaker, so call it before you say anything in that turn: then it plays at "
-      "once and returns when the sound is over (played_s, stopped_early), at most 60 s of it. Called after "
-      "you've spoken, it returns queued: true and plays when the turn ends. It stops early when the user "
-      "starts talking. One sound at a time; audio.stop ends it. To put a file on the card, use sd.write.\n" },
+      "Muse's voice shares the speaker, so the sound always plays after your reply, when the turn ends, "
+      "at most 60 s of it. It returns at once with queued: true and the format, before anything is heard: "
+      "say it's coming, not that it played. It stops early when the user starts talking. One sound at a "
+      "time; audio.stop ends it. To put a file on the card, use sd.write.\n" },
     { "audio.stop",
       "## audio.stop\n"
       "No parameters. Stops what audio.play is playing, or a sound waiting for the turn to end. stopped "

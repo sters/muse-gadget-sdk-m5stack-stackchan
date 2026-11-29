@@ -23,8 +23,8 @@ asks for. They aren't room lights.
 
 `camera.capture` sees what the robot faces. The sd.* commands keep files on
 its microSD card for the user, such as notes.
-`audio.play` plays a sound file from the card; it shares the speaker with
-your voice, so call it before you speak in that turn.
+`audio.play` plays a sound file from the card, always after your reply,
+when the turn ends: tell the user it's coming, not that it played.
 
 Never ask anyone to turn the head by hand while it's powered: the servos
 hold their position and can be damaged.
