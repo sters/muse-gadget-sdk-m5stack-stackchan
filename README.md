@@ -25,6 +25,7 @@ itself is unmodified (`esp32/docs/product-integration.md` in the SDK):
 | `sd.list`, `sd.read`, `sd.write`, `sd.delete` | Files on the microSD card, in chunks of up to 8 KB |
 | `sd.show_image` | Show a JPEG from the microSD card on the screen, shrunk to fit 320x240, for a while |
 | `audio.play`, `audio.stop` | Play a sound file from the microSD card after Muse's reply, or at once with `now` (WAV, MP3, Ogg Opus/Vorbis, FLAC, AAC, M4A; up to 2 MB, 60 s) |
+| `timeline.play`, `timeline.stop` | A show: those commands at set times, from the request or a JSON file on the card, its pictures and sounds read before it starts |
 | `stackchan.help` | The details of each command above, so their registered descriptions stay short |
 
 Patting the head is handled on the device: a small wiggle and a pink glow.
@@ -159,6 +160,7 @@ python tools/stackchan.py stackchan.look yaw=30 pitch=20
 python tools/stackchan.py audio.play path=test.opus
 python tools/stackchan.py camera.capture --out photo.jpg
 python tools/stackchan.py --put cat.jpg pictures/cat.jpg
+python tools/stackchan.py --timeline show.json   # copied to timelines/, run at once
 python tools/stackchan.py --monitor          # only the device's log
 ```
 

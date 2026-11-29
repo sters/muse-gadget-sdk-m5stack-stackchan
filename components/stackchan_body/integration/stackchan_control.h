@@ -8,6 +8,7 @@
 #pragma once
 
 #include <math.h>
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <stdio.h>

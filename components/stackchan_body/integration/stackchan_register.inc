@@ -67,6 +67,16 @@ static void stackchan_add_commands(cJSON *commands) {
     /* now waits for the sound: up to 60 s, after the file loads. */
     cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "audio.play"), "timeout_ms", 90000);
     add_command(commands, "audio.stop", "Stop the sound audio.play is playing.", nullptr, nullptr);
+
+    cJSON *timeline_opt = cJSON_CreateObject();
+    cJSON_AddItemToObject(timeline_opt, "steps", stackchan_param("array", "[{at: seconds, do: a command, its params}]"));
+    cJSON_AddItemToObject(timeline_opt, "path", string_param("a JSON file of steps on the card"));
+    cJSON_AddItemToObject(timeline_opt, "start", string_param("after_reply (default) or now"));
+    add_command(commands, "timeline.play", "Run pictures, sounds, head moves and LEDs at set times.", nullptr,
+                timeline_opt);
+    /* start now answers at the end: up to 120 s of steps, then a sound's 60. */
+    cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "timeline.play"), "timeout_ms", 200000);
+    add_command(commands, "timeline.stop", "Stop the timeline that's running.", nullptr, nullptr);
 }
 
 static void stackchan_add_sd_commands(cJSON *commands) {

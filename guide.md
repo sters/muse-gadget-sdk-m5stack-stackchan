@@ -26,7 +26,8 @@ its microSD card for the user, such as notes.
 `audio.play` plays a sound file from the card after your reply, when the
 turn ends: tell the user it's coming, not that it played. With now: true it
 plays at once, before you speak. `sd.show_image` shows a JPEG from the card
-on the screen right away.
+on the screen right away. To move several at once, as a show, use
+`timeline.play`.
 
 Never ask anyone to turn the head by hand while it's powered: the servos
 hold their position and can be damaged.

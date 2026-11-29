@@ -12,7 +12,8 @@ static const char OVERVIEW[] =
     "- camera.capture: a photo from the face's camera\n"
     "- sd.list, sd.read, sd.write, sd.delete: files on the microSD card (topic \"sd\" for all four)\n"
     "- sd.show_image: show a JPEG from the microSD card on the screen\n"
-    "- audio.play, audio.stop: play a sound file from the microSD card on the speaker\n";
+    "- audio.play, audio.stop: play a sound file from the microSD card on the speaker\n"
+    "- timeline.play, timeline.stop: a show of pictures, sounds, head moves and LEDs at set times\n";
 
 #define SD_PATHS \
     "Paths are from the card's root, e.g. notes/today.txt; \"\" or \"/\" is the root. Names are ASCII " \
@@ -106,6 +107,29 @@ const stackchan_help_t STACKCHAN_HELP[] = {
       "## audio.stop\n"
       "No parameters. Stops what audio.play is playing, or a sound waiting for the turn to end. stopped "
       "says whether there was one.\n" },
+    { "timeline.play",
+      "## timeline.play\n"
+      "A show: commands run at set times, so a picture, a sound, the head and the LEDs move together. "
+      "steps (an array) or path (a JSON file on the card holding the array, or {\"steps\": [...]}), and "
+      "start (after_reply, the default, or now).\n"
+      "Each step is {\"at\": seconds from the start (0..120), \"do\": a command, then that command's own "
+      "parameters}. do is stackchan.look, stackchan.motion, stackchan.leds, sd.show_image, audio.play or "
+      "audio.stop. Up to 200 steps; their order doesn't matter. Example: [{\"at\": 0, \"do\": "
+      "\"sd.show_image\", \"path\": \"pictures/cat.jpg\", \"duration_s\": 6}, {\"at\": 0, \"do\": "
+      "\"audio.play\", \"path\": \"sounds/meow.opus\"}, {\"at\": 1.5, \"do\": \"stackchan.look\", \"yaw\": 40, "
+      "\"speed\": 120}, {\"at\": 3, \"do\": \"stackchan.look\", \"yaw\": -40}, {\"at\": 5, \"do\": "
+      "\"stackchan.look\", \"yaw\": 0, \"pitch\": 15}].\n"
+      "The pictures and sounds (up to 1.5 MB together) are read before it starts, so they must be on the "
+      "card already: check with sd.list. A missing file or a bad step fails the whole call, naming the "
+      "step. start after_reply returns at once (queued: true) and runs it when your reply is over. "
+      "start now runs it at once and returns when it's over, its last sound included (ran, elapsed_s, "
+      "stopped_early, errors: steps that failed as they ran): call it before you say anything, as its "
+      "sounds can't play over your voice. It stops when the user starts talking or on timeline.stop. A "
+      "sound in a step stops the one before it. One timeline at a time.\n" },
+    { "timeline.stop",
+      "## timeline.stop\n"
+      "No parameters. Stops the running timeline, or one waiting for your reply to end, with its sound "
+      "and picture. stopped says whether there was one.\n" },
     { "sd", "# microSD card\n" SD_PATHS SD_LIST SD_READ SD_WRITE SD_DELETE SD_SHOW_IMAGE },
     { "sd.list", SD_LIST SD_PATHS },
     { "sd.read", SD_READ SD_PATHS },

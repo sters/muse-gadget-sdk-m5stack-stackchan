@@ -7,6 +7,7 @@
   python tools/stackchan.py camera.capture --out photo.jpg
   python tools/stackchan.py stackchan.leds --json '{"red": 0, "green": 80, "blue": 160}'
   python tools/stackchan.py --put cat.jpg pictures/cat.jpg
+  python tools/stackchan.py --timeline show.json   # [{"at": 0, "do": "audio.play", ...}, ...]
   python tools/stackchan.py --monitor          # just the device's log
 
 Prints the result's JSON and exits 0 when it's ok. key=value params are
@@ -110,6 +111,8 @@ def main():
     ap.add_argument("--log", action="store_true", help="show the device's log while waiting")
     ap.add_argument("--monitor", action="store_true", help="only show the device's log")
     ap.add_argument("--put", nargs=2, metavar=("LOCAL", "CARD_PATH"), help="copy a file onto the microSD card")
+    ap.add_argument("--timeline", metavar="LOCAL_JSON",
+                    help="copy a timeline to timelines/ on the card and run it at once")
     args = ap.parse_args()
 
     port = open_port(args.port)
@@ -119,6 +122,13 @@ def main():
     if args.put:
         put(port, *args.put, args.timeout)
         return
+    if args.timeline:
+        # Over the card: a console line holds 1 KB, a timeline more.
+        card_path = "timelines/" + os.path.basename(args.timeline)
+        put(port, args.timeline, card_path, args.timeout)
+        result = run(port, "timeline.play", {"path": card_path, "start": "now"}, 200, args.log)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        sys.exit(0 if result.get("ok") else 1)
     if not args.command:
         ap.error("a command is required")
     result = run(port, args.command, parse_params(args.params, args.json), args.timeout, args.log)

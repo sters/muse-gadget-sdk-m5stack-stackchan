@@ -689,10 +689,13 @@ extern const uint8_t stackchan_shutter_start[] asm("_binary_camera_shutter_ogg_s
 extern const uint8_t stackchan_shutter_end[] asm("_binary_camera_shutter_ogg_end");
 
 typedef struct {
-    char *path;              /* null: the shutter sound */
+    char *path;              /* null: data, the shutter's or a timeline's */
     noise_ctrl_session_generation_t generation;
     char *request_id;        /* null: nobody to answer */
     bool now;
+    const uint8_t *data;
+    size_t len;
+    bool owned;              /* data is the job's to free */
 } stackchan_audio_job_t;
 
 static QueueHandle_t stackchan_audio_queue;
@@ -737,9 +740,9 @@ static void stackchan_audio_run(stackchan_audio_job_t *job) {
     const char *error = nullptr;
     if (!job->path) {
         if (stackchan_speaker_free() && !muse_voice_resting()) {
-            stackchan_audio_play(stackchan_shutter_start, stackchan_shutter_end - stackchan_shutter_start, &info,
-                                 &error);
+            stackchan_audio_play(job->data, job->len, &info, &error);
         }
+        if (job->owned) free((void *)job->data);
         return;
     }
     size_t len = 0;
@@ -811,7 +814,8 @@ static void stackchan_audio_task(void *arg) {
 
 /* False: a sound is already playing or waiting (or no memory). */
 static bool stackchan_audio_enqueue(const char *path, noise_ctrl_session_generation_t generation,
-                                    const char *request_id, bool now) {
+                                    const char *request_id, bool now, const uint8_t *data = nullptr,
+                                    size_t len = 0, bool owned = false) {
     bool idle = false;
     if (!stackchan_audio_busy.compare_exchange_strong(idle, true)) return false;
     if (!stackchan_audio_queue) {
@@ -831,6 +835,9 @@ static bool stackchan_audio_enqueue(const char *path, noise_ctrl_session_generat
     job.generation = generation;
     job.request_id = request_id ? strdup(request_id) : nullptr;
     job.now = now;
+    job.data = data;
+    job.len = len;
+    job.owned = owned;
     stackchan_audio_stop.store(false);
     if ((path && !job.path) || (request_id && !job.request_id) ||
         xQueueSend(stackchan_audio_queue, &job, 0) != pdTRUE) {
@@ -843,7 +850,342 @@ static bool stackchan_audio_enqueue(const char *path, noise_ctrl_session_generat
 }
 
 static void stackchan_audio_shutter(void) {
-    stackchan_audio_enqueue(nullptr, 0, nullptr, true);
+    stackchan_audio_enqueue(nullptr, 0, nullptr, true, stackchan_shutter_start,
+                            stackchan_shutter_end - stackchan_shutter_start);
+}
+
+/* ---- Timeline ----
+ *
+ * timeline.play runs commands at set times: [{at, do, ...its params}], from
+ * the request itself or a JSON file on the card. Its sounds and pictures are
+ * read (and decoded) before it starts, so a step's time isn't spent on the
+ * card or the decoder. Its sounds share the speaker as audio.play's do:
+ * start "now" runs it before Muse speaks and answers at the end, holding
+ * Muse's voice back until then; "after_reply" runs it after the turn. */
+
+#define STACKCHAN_TIMELINE_STEPS_MAX 200
+#define STACKCHAN_TIMELINE_AT_MAX_S 120
+#define STACKCHAN_TIMELINE_PRELOAD_MAX (3 * 512 * 1024)
+
+typedef struct {
+    double at;
+    const char *command;     /* in params, which owns it */
+    cJSON *params;           /* the step itself: at and do are ignored by the commands */
+    uint8_t *sound;          /* audio.play's file */
+    size_t sound_len;
+    stackchan_image_t image; /* sd.show_image's picture */
+    double image_s;
+} stackchan_step_t;
+
+typedef struct {
+    cJSON *request;          /* a copy of timeline.play's params */
+    noise_ctrl_session_generation_t generation;
+    char *request_id;
+} stackchan_timeline_job_t;
+
+static QueueHandle_t stackchan_timeline_queue;
+static std::atomic<bool> stackchan_timeline_busy{false};
+static std::atomic<bool> stackchan_timeline_stop{false};
+
+static const char *const stackchan_timeline_commands[] = {
+    "stackchan.look", "stackchan.motion", "stackchan.leds", "sd.show_image", "audio.play", "audio.stop",
+};
+
+static void stackchan_steps_free(stackchan_step_t *steps, int count) {
+    for (int i = 0; i < count; i++) {
+        free(steps[i].sound);
+        free(steps[i].image.pixels);
+    }
+    free(steps);
+}
+
+/* The steps, sorted by time, their files read; null with *error otherwise.
+ * *source is the parsed JSON the steps point into, the caller's to delete. */
+static stackchan_step_t *stackchan_timeline_load(cJSON *request, cJSON **source, int *count, char *error,
+                                                 size_t error_len) {
+    *source = nullptr;
+    *count = 0;
+    cJSON *steps = cJSON_GetObjectItem(request, "steps");
+    const char *path = stackchan_sd_str(request, "path");
+    if (cJSON_IsString(steps)) {
+        steps = *source = cJSON_Parse(steps->valuestring);
+    } else if (!steps && path) {
+        const char *load_error = nullptr;
+        size_t len = 0;
+        uint8_t *data = stackchan_sd_load(path, &len, &load_error);
+        if (!data) {
+            snprintf(error, error_len, "%s: %s", path, load_error);
+            return nullptr;
+        }
+        *source = cJSON_ParseWithLength((const char *)data, len);
+        free(data);
+        steps = cJSON_IsObject(*source) ? cJSON_GetObjectItem(*source, "steps") : *source;
+    } else if (steps && path) {
+        snprintf(error, error_len, "give steps or path, not both");
+        return nullptr;
+    }
+    if (!cJSON_IsArray(steps)) {
+        snprintf(error, error_len, "steps must be a JSON array of {at, do, ...}");
+        return nullptr;
+    }
+    int n = cJSON_GetArraySize(steps);
+    if (n < 1 || n > STACKCHAN_TIMELINE_STEPS_MAX) {
+        snprintf(error, error_len, "a timeline has 1..%d steps", STACKCHAN_TIMELINE_STEPS_MAX);
+        return nullptr;
+    }
+    stackchan_step_t *out = (stackchan_step_t *)heap_caps_calloc(n, sizeof(*out), MALLOC_CAP_SPIRAM);
+    if (!out) {
+        snprintf(error, error_len, "out of memory for the steps");
+        return nullptr;
+    }
+    size_t preloaded = 0;
+    int i = 0;
+    for (cJSON *step = steps->child; step; step = step->next, i++) {
+        stackchan_step_t *st = &out[i];
+        cJSON *at = cJSON_GetObjectItem(step, "at");
+        cJSON *what = cJSON_GetObjectItem(step, "do");
+        bool known = false;
+        for (const char *name : stackchan_timeline_commands) {
+            known = known || (cJSON_IsString(what) && !strcmp(what->valuestring, name));
+        }
+        if (!cJSON_IsObject(step) || !cJSON_IsNumber(at) || !(at->valuedouble >= 0) ||
+            at->valuedouble > STACKCHAN_TIMELINE_AT_MAX_S || !known) {
+            snprintf(error, error_len,
+                     "step %d: needs at (0..%d s) and do (stackchan.look, stackchan.motion, stackchan.leds, "
+                     "sd.show_image, audio.play or audio.stop)",
+                     i, STACKCHAN_TIMELINE_AT_MAX_S);
+            stackchan_steps_free(out, n);
+            return nullptr;
+        }
+        st->at = at->valuedouble;
+        st->command = what->valuestring;
+        st->params = step;
+        const char *file = stackchan_sd_str(step, "path");
+        bool sound = !strcmp(st->command, "audio.play"), picture = !strcmp(st->command, "sd.show_image");
+        if ((sound || picture) && !file) {
+            snprintf(error, error_len, "step %d: %s needs path", i, st->command);
+            stackchan_steps_free(out, n);
+            return nullptr;
+        }
+        const char *step_error = nullptr;
+        if (sound) {
+            st->sound = stackchan_sd_load(file, &st->sound_len, &step_error);
+            if (st->sound && stackchan_audio_kind(st->sound, st->sound_len) == STACKCHAN_AUDIO_UNKNOWN) {
+                step_error = "not a WAV, MP3, Ogg (Opus or Vorbis), FLAC, AAC or M4A file";
+            }
+            preloaded += st->sound_len;
+        } else if (picture) {
+            bool has = false;
+            st->image_s = STACKCHAN_IMAGE_SHOW_DEFAULT_S;
+            if (!stackchan_number(step, "duration_s", 0, 3600, &has, &st->image_s)) {
+                step_error = "duration_s is 0..3600";
+            }
+            int w = 0, h = 0;
+            size_t len = 0;
+            uint8_t *data = step_error ? nullptr : stackchan_sd_load(file, &len, &step_error);
+            if (data && !muse_ui_image_size(&w, &h)) step_error = "the screen isn't ready";
+            if (data && !step_error) {
+                std::lock_guard<std::mutex> hold(stackchan_internal_ram);
+                stackchan_image_decode_jpeg(data, len, w, h, &st->image, &step_error);
+            }
+            free(data);
+            preloaded += (size_t)st->image.width * st->image.height * 2;
+        }
+        if (!step_error && preloaded > STACKCHAN_TIMELINE_PRELOAD_MAX) {
+            step_error = "the timeline's sounds and pictures pass 1.5 MB";
+        }
+        if (step_error) {
+            snprintf(error, error_len, "step %d (%s %s): %s", i, st->command, file ? file : "", step_error);
+            stackchan_steps_free(out, n);
+            return nullptr;
+        }
+    }
+    /* Stable, so steps at the same time keep their order. */
+    std::stable_sort(out, out + n, [](const stackchan_step_t &a, const stackchan_step_t &b) { return a.at < b.at; });
+    *count = n;
+    return out;
+}
+
+static bool stackchan_timeline_interrupted(void) {
+    return stackchan_timeline_stop.load() || muse_state_mode(nullptr) == MUSE_MODE_LISTENING ||
+           muse_voice_in_call();
+}
+
+/* Waits until us, false when stopped first. */
+static bool stackchan_timeline_wait(int64_t us) {
+    for (;;) {
+        if (stackchan_timeline_interrupted()) return false;
+        int64_t left = us - esp_timer_get_time();
+        if (left <= 0) return true;
+        vTaskDelay(pdMS_TO_TICKS(left > 50000 ? 50 : left / 1000 + 1));
+    }
+}
+
+static void stackchan_timeline_step(stackchan_step_t *st, bool *sounded, bool *pictured, cJSON *errors) {
+    const char *error = nullptr;
+    cJSON *result = nullptr;
+    if (!strcmp(st->command, "stackchan.look")) result = stackchan_look(st->params);
+    else if (!strcmp(st->command, "stackchan.motion")) result = stackchan_motion(st->params);
+    else if (!strcmp(st->command, "stackchan.leds")) result = stackchan_leds(st->params);
+    else if (!strcmp(st->command, "audio.stop")) stackchan_audio_stop.store(true);
+    else if (!strcmp(st->command, "sd.show_image")) {
+        int w = 0, h = 0;
+        if (!muse_ui_image_size(&w, &h) ||
+            !muse_ui_image_draw((w - st->image.width) / 2, (h - st->image.height) / 2, st->image.width,
+                                st->image.height, st->image.pixels)) {
+            error = "the screen didn't take the picture";
+        } else {
+            muse_ui_image_done();
+            muse_ui_image_hide_after((int)(st->image_s * 1000));
+            *pictured = true;
+        }
+    } else if (!strcmp(st->command, "audio.play")) {
+        /* A sound still playing, the timeline's own or not, gives way. */
+        if (stackchan_audio_busy.load()) {
+            stackchan_audio_stop.store(true);
+            int64_t until = esp_timer_get_time() + 300000;
+            while (stackchan_audio_busy.load() && esp_timer_get_time() < until) vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        if (!stackchan_speaker_free()) {
+            error = "the speaker is in use";
+        } else if (stackchan_audio_enqueue(nullptr, 0, nullptr, true, st->sound, st->sound_len, true)) {
+            st->sound = nullptr;   /* the audio task frees it */
+            *sounded = true;
+        } else {
+            error = "another sound is still playing";
+        }
+    }
+    if (result) {
+        cJSON *failure = cJSON_IsTrue(cJSON_GetObjectItem(result, "ok")) ? nullptr
+                                                                         : cJSON_GetObjectItem(result, "error");
+        cJSON *message = failure ? cJSON_GetObjectItem(failure, "message") : nullptr;
+        if (failure) error = cJSON_IsString(message) ? message->valuestring : "failed";
+    }
+    if (error) {
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddNumberToObject(e, "at", st->at);
+        cJSON_AddStringToObject(e, "do", st->command);
+        cJSON_AddStringToObject(e, "error", error);   /* copied, before result goes */
+        cJSON_AddItemToArray(errors, e);
+    }
+    cJSON_Delete(result);
+}
+
+/* Runs the steps; the result's payload gets ran, errors and stopped_early. */
+static void stackchan_timeline_run(stackchan_step_t *steps, int count, cJSON *payload) {
+    cJSON *errors = cJSON_CreateArray();
+    bool sounded = false, pictured = false, stopped = false;
+    int ran = 0;
+    int64_t t0 = esp_timer_get_time();
+    for (int i = 0; i < count; i++) {
+        if (!stackchan_timeline_wait(t0 + (int64_t)(steps[i].at * 1000000))) {
+            stopped = true;
+            break;
+        }
+        stackchan_timeline_step(&steps[i], &sounded, &pictured, errors);
+        ran++;
+    }
+    /* Over when its sound is, so Muse doesn't speak over it. */
+    while (!stopped && sounded && stackchan_audio_busy.load()) {
+        if (stackchan_timeline_interrupted()) stopped = true;
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (stopped) {
+        if (sounded) stackchan_audio_stop.store(true);
+        if (pictured) muse_ui_image_hide();
+    }
+    cJSON_AddNumberToObject(payload, "ran", ran);
+    cJSON_AddNumberToObject(payload, "elapsed_s", roundf((esp_timer_get_time() - t0) / 100000.0f) / 10);
+    cJSON_AddBoolToObject(payload, "stopped_early", stopped);
+    cJSON_AddItemToObject(payload, "errors", errors);
+}
+
+static void stackchan_timeline_task(void *arg) {
+    (void)arg;
+    for (;;) {
+        stackchan_timeline_job_t job;
+        xQueueReceive(stackchan_timeline_queue, &job, portMAX_DELAY);
+        char error[160] = "";
+        cJSON *source = nullptr;
+        int count = 0;
+        stackchan_step_t *steps = stackchan_timeline_load(job.request, &source, &count, error, sizeof(error));
+        cJSON *start = cJSON_GetObjectItem(job.request, "start");
+        bool now = cJSON_IsString(start) && !strcmp(start->valuestring, "now");
+        bool has_sound = false;
+        for (int i = 0; i < count; i++) has_sound = has_sound || steps[i].sound;
+        if (steps && now && has_sound && !stackchan_speaker_free()) {
+            snprintf(error, sizeof(error), "the speaker is in use (you're speaking, or the user is); without "
+                                           "start now it runs after your reply");
+            stackchan_steps_free(steps, count);
+            steps = nullptr;
+        }
+        if (!steps) {
+            stackchan_reply(job.generation, job.request_id, stackchan_error(error));
+        } else {
+            cJSON *payload;
+            cJSON *result = stackchan_ok(&payload);
+            cJSON_AddNumberToObject(payload, "steps", count);
+            cJSON_AddNumberToObject(payload, "duration_s", steps[count - 1].at);
+            if (now) {
+                stackchan_timeline_run(steps, count, payload);
+                stackchan_reply(job.generation, job.request_id, result);
+            } else {
+                cJSON_AddBoolToObject(payload, "queued", true);
+                cJSON_AddStringToObject(payload, "plays", "after your reply, when this turn ends");
+                stackchan_reply(job.generation, job.request_id, result);
+                int64_t until = esp_timer_get_time() + (int64_t)STACKCHAN_AUDIO_WAIT_MAX_S * 1000000;
+                int idle_ticks = 0;
+                while (!stackchan_timeline_stop.load() && esp_timer_get_time() < until &&
+                       idle_ticks < STACKCHAN_AUDIO_IDLE_TICKS) {
+                    idle_ticks = muse_state_mode(nullptr) == MUSE_MODE_IDLE && !muse_voice_in_call() ? idle_ticks + 1 : 0;
+                    vTaskDelay(pdMS_TO_TICKS(100));
+                }
+                if (!stackchan_timeline_stop.load() && esp_timer_get_time() < until && !muse_voice_resting()) {
+                    cJSON *after = cJSON_CreateObject();
+                    stackchan_timeline_run(steps, count, after);
+                    char *log = cJSON_PrintUnformatted(after);
+                    ESP_LOGI("stackchan", "timeline after the reply: %s", log ? log : "");
+                    cJSON_free(log);
+                    cJSON_Delete(after);
+                }
+            }
+            stackchan_steps_free(steps, count);
+        }
+        cJSON_Delete(source);
+        cJSON_Delete(job.request);
+        free(job.request_id);
+        stackchan_timeline_busy.store(false);
+    }
+}
+
+/* True when the job owns the reply. */
+static bool stackchan_timeline_start(cJSON *params, noise_ctrl_session_generation_t generation,
+                                     const char *request_id) {
+    static std::once_flag once;
+    /* PSRAM stack, as the others': internal RAM is what runs short. */
+    std::call_once(once, [] {
+        QueueHandle_t q = xQueueCreate(1, sizeof(stackchan_timeline_job_t));
+        if (q && xTaskCreatePinnedToCoreWithCaps(stackchan_timeline_task, "stackchan_timeline", 8192, nullptr, 5,
+                                                 nullptr, tskNO_AFFINITY, MALLOC_CAP_SPIRAM) == pdPASS) {
+            stackchan_timeline_queue = q;
+        } else if (q) {
+            vQueueDelete(q);
+        }
+    });
+    bool idle = false;
+    if (!stackchan_timeline_queue || !stackchan_timeline_busy.compare_exchange_strong(idle, true)) return false;
+    stackchan_timeline_job_t job = {};
+    job.request = params ? cJSON_Duplicate(params, true) : cJSON_CreateObject();
+    job.generation = generation;
+    job.request_id = request_id ? strdup(request_id) : nullptr;
+    stackchan_timeline_stop.store(false);
+    if (!job.request || (request_id && !job.request_id) || xQueueSend(stackchan_timeline_queue, &job, 0) != pdTRUE) {
+        cJSON_Delete(job.request);
+        free(job.request_id);
+        stackchan_timeline_busy.store(false);
+        return false;
+    }
+    return true;
 }
 
 static bool stackchan_invoke(const char *command, cJSON *params, noise_ctrl_session_generation_t generation,
@@ -868,6 +1210,17 @@ static bool stackchan_invoke(const char *command, cJSON *params, noise_ctrl_sess
     else if (!strcmp(command, "audio.stop")) {
         bool was = stackchan_audio_busy.load();
         stackchan_audio_stop.store(true);
+        cJSON *payload;
+        result = stackchan_ok(&payload);
+        cJSON_AddBoolToObject(payload, "stopped", was);
+    }
+    else if (!strcmp(command, "timeline.play")) {
+        if (stackchan_timeline_start(params, generation, request_id)) return true;
+        result = stackchan_error("a timeline is running; timeline.stop ends it");
+    }
+    else if (!strcmp(command, "timeline.stop")) {
+        bool was = stackchan_timeline_busy.load();
+        stackchan_timeline_stop.store(true);
         cJSON *payload;
         result = stackchan_ok(&payload);
         cJSON_AddBoolToObject(payload, "stopped", was);
