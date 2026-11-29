@@ -2,8 +2,9 @@ components/stackchan_body follows M5Stack's StackChan firmware
 (https://github.com/m5stack/StackChan, firmware/main/hal and stackchan/):
 servo ids, zero positions, angle limits and the SCS bus protocol, the PY32 IO
 expander's registers, the Si12T head-touch setup and gesture rules, and the
-yaw swings and timings of the canned motions. That firmware is under this
-license:
+yaw swings and timings of the canned motions. sounds/camera_shutter.ogg is
+its firmware/main/assets/sfx/camera_shutter.ogg, unchanged. That firmware is
+under this license:
 
 MIT License
 

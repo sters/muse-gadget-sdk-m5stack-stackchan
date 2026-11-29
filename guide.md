@@ -9,7 +9,7 @@ The screen shows Muse's avatar; the PWR button on the CoreS3's left side is
 push-to-talk. The body powers up the first time the device connects to Muse.
 
 The commands' descriptions are short to fit the registration: before you
-first use a stackchan.*, sd.* or camera.capture command in a conversation,
+first use a stackchan.*, sd.*, audio.* or camera.capture command in a conversation,
 call `stackchan.help` with its name (or with no topic for the list) and
 follow what it says.
 
@@ -23,6 +23,8 @@ asks for. They aren't room lights.
 
 `camera.capture` sees what the robot faces. The sd.* commands keep files on
 its microSD card for the user, such as notes.
+`audio.play` plays a sound file from the card; it shares the speaker with
+your voice, so call it before you speak in that turn.
 
 Never ask anyone to turn the head by hand while it's powered: the servos
 hold their position and can be damaged.

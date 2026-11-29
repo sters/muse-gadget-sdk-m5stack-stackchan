@@ -361,3 +361,118 @@ stackchan_gesture_t stackchan_touch_update(stackchan_touch_tracker_t *t, const u
     }
     return STACKCHAN_GESTURE_NONE;
 }
+
+stackchan_audio_kind_t stackchan_audio_kind(const uint8_t *h, size_t len)
+{
+    if (len >= 12 && !memcmp(h, "RIFF", 4) && !memcmp(h + 8, "WAVE", 4)) {
+        return STACKCHAN_AUDIO_WAV;
+    }
+    if (len >= 4 && !memcmp(h, "OggS", 4)) {
+        return STACKCHAN_AUDIO_OGG;
+    }
+    if (len >= 4 && !memcmp(h, "fLaC", 4)) {
+        return STACKCHAN_AUDIO_FLAC;
+    }
+    if (len >= 8 && !memcmp(h + 4, "ftyp", 4)) {
+        return STACKCHAN_AUDIO_M4A;
+    }
+    if (len >= 3 && !memcmp(h, "ID3", 3)) {
+        return STACKCHAN_AUDIO_MP3;
+    }
+    if (len >= 2 && h[0] == 0xFF && (h[1] & 0xE0) == 0xE0) {
+        /* Both are frame syncs; ADTS is the one with layer bits 00. */
+        if ((h[1] & 0xF6) == 0xF0) {
+            return STACKCHAN_AUDIO_AAC;
+        }
+        if ((h[1] & 0x06) != 0) {
+            return STACKCHAN_AUDIO_MP3;
+        }
+    }
+    return STACKCHAN_AUDIO_UNKNOWN;
+}
+
+const char *stackchan_audio_kind_name(stackchan_audio_kind_t kind)
+{
+    switch (kind) {
+    case STACKCHAN_AUDIO_WAV: return "wav";
+    case STACKCHAN_AUDIO_MP3: return "mp3";
+    case STACKCHAN_AUDIO_OGG: return "ogg";
+    case STACKCHAN_AUDIO_FLAC: return "flac";
+    case STACKCHAN_AUDIO_AAC: return "aac";
+    case STACKCHAN_AUDIO_M4A: return "m4a";
+    default: return "unknown";
+    }
+}
+
+static int32_t pcm_sample(const uint8_t *p, unsigned bits)
+{
+    switch (bits) {
+    case 8: return ((int32_t)p[0] - 128) << 8;
+    case 16: return (int16_t)(p[0] | p[1] << 8);
+    case 24: return (int32_t)((uint32_t)p[0] << 8 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 24) >> 16;
+    default: return (int32_t)((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24) >> 16;
+    }
+}
+
+size_t stackchan_pcm_to_mono(const uint8_t *in, size_t bytes, unsigned bits, unsigned channels, int16_t *out)
+{
+    if ((bits != 8 && bits != 16 && bits != 24 && bits != 32) || channels < 1 || channels > 8) {
+        return 0;
+    }
+    size_t width = bits / 8 * channels;
+    size_t frames = bytes / width;
+    for (size_t i = 0; i < frames; i++) {
+        int32_t sum = 0;
+        for (unsigned c = 0; c < channels; c++) {
+            sum += pcm_sample(in + i * width + c * (bits / 8), bits);
+        }
+        out[i] = (int16_t)(sum / (int32_t)channels);
+    }
+    return frames;
+}
+
+void stackchan_resampler_init(stackchan_resampler_t *r, uint32_t in_rate, uint32_t out_rate)
+{
+    memset(r, 0, sizeof(*r));
+    r->in_rate = in_rate;
+    r->out_rate = out_rate;
+}
+
+size_t stackchan_resample_max(const stackchan_resampler_t *r, size_t n)
+{
+    return (size_t)((uint64_t)n * r->out_rate / r->in_rate) + 2;
+}
+
+size_t stackchan_resample(stackchan_resampler_t *r, const int16_t *in, size_t n, int16_t *out)
+{
+    size_t o = 0;
+    if (r->in_rate >= r->out_rate) {
+        for (size_t i = 0; i < n; i++) {
+            r->sum += in[i];
+            r->count++;
+            r->phase += r->out_rate;
+            if (r->phase >= r->in_rate) {
+                r->phase -= r->in_rate;
+                out[o++] = (int16_t)(r->sum / (int32_t)r->count);
+                r->sum = 0;
+                r->count = 0;
+            }
+        }
+        return o;
+    }
+    for (size_t i = 0; i < n; i++) {
+        int16_t cur = in[i];
+        if (!r->primed) {
+            r->prev = cur;
+            r->primed = true;
+        }
+        /* phase is the next output's place between prev and cur, in 1/out_rate steps. */
+        while (r->phase < r->out_rate) {
+            out[o++] = (int16_t)(r->prev + ((int32_t)cur - r->prev) * (int32_t)r->phase / (int32_t)r->out_rate);
+            r->phase += r->in_rate;
+        }
+        r->phase -= r->out_rate;
+        r->prev = cur;
+    }
+    return o;
+}

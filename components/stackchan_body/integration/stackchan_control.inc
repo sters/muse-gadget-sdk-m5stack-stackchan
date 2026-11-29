@@ -23,7 +23,7 @@ static void stackchan_register_commands(cJSON *commands) {
     cJSON *help = cJSON_CreateObject();
     cJSON_AddItemToObject(help, "topic", string_param("A command name, e.g. sd.read; absent lists them."));
     add_command(commands, "stackchan.help",
-                "How to use this robot's commands (stackchan.*, sd.*, camera.capture): ranges, limits, examples.",
+                "How to use this robot's commands (stackchan.*, sd.*, audio.*, camera.capture): ranges, limits, examples.",
                 nullptr, help);
 
     cJSON *look = cJSON_CreateObject();
@@ -59,7 +59,16 @@ static void stackchan_register_commands(cJSON *commands) {
     cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", 30000);
 
     stackchan_register_sd_commands(commands);
+
+    cJSON *play_req = cJSON_CreateObject();
+    cJSON_AddItemToObject(play_req, "path", string_param("A sound file on the microSD card"));
+    add_command(commands, "audio.play", "Play a sound file (WAV, MP3, Ogg Opus/Vorbis, FLAC, AAC) on the speaker.",
+                play_req, nullptr);
+    cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "audio.play"), "timeout_ms", 90000);
+    add_command(commands, "audio.stop", "Stop the sound audio.play is playing.", nullptr, nullptr);
 }
+
+static void stackchan_audio_shutter(void);
 
 /* What the SDK's camera_output_ok() checks: frames go only to a connection
  * that has proven the device's token. */
@@ -82,6 +91,7 @@ static void stackchan_camera_task(void *arg) {
     size_t len = 0;
     const char *error = nullptr;
     bool ok = stackchan_camera_capture(&jpeg, &len, &error);
+    if (ok) stackchan_audio_shutter();
     if (ok && !stackchan_camera_output_ok()) {
         ok = false;
         error = "camera output needs this connection's token proof";
@@ -569,6 +579,206 @@ static bool stackchan_sd_start(const char *command, cJSON *params, noise_ctrl_se
     return true;
 }
 
+/* ---- Audio ----
+ *
+ * The SDK's voice task owns the speaker and has no way to take other sound,
+ * so this plays with muse_audio_write() only while that task leaves the
+ * speaker alone: not while Muse speaks (between a turn's messages it keeps
+ * writing silence), not while the user talks, never in a live call. A
+ * request made while Muse is speaking waits for the turn to end; one made
+ * before it speaks plays at once and answers when done, which also holds
+ * Muse's next words back until the sound is over. */
+
+/* Read whole into PSRAM first: the card shares the LCD's bus, and holding it
+ * for the playback would freeze the screen. */
+#define STACKCHAN_AUDIO_FILE_MAX (2 * 1024 * 1024)
+#define STACKCHAN_AUDIO_LOAD_PIECE (64 * 1024)
+#define STACKCHAN_AUDIO_PLAY_MAX_S 60
+#define STACKCHAN_AUDIO_WAIT_MAX_S 120
+
+extern const uint8_t stackchan_shutter_start[] asm("_binary_camera_shutter_ogg_start");
+extern const uint8_t stackchan_shutter_end[] asm("_binary_camera_shutter_ogg_end");
+
+typedef struct {
+    char *path;              /* null: the shutter sound */
+    noise_ctrl_session_generation_t generation;
+    char *request_id;        /* null: nobody to answer */
+} stackchan_audio_job_t;
+
+static QueueHandle_t stackchan_audio_queue;
+static std::atomic<bool> stackchan_audio_busy{false};
+static std::atomic<bool> stackchan_audio_stop{false};
+
+static bool stackchan_speaker_free(void) {
+    muse_mode_t mode = muse_state_mode(nullptr);
+    return mode != MUSE_MODE_SPEAKING && mode != MUSE_MODE_LISTENING && !muse_voice_in_call();
+}
+
+typedef struct {
+    int64_t deadline_us;
+} stackchan_play_ctx_t;
+
+static bool stackchan_audio_sink(const int16_t *pcm, size_t frames, void *arg) {
+    stackchan_play_ctx_t *ctx = (stackchan_play_ctx_t *)arg;
+    while (frames) {
+        if (stackchan_audio_stop.load() || esp_timer_get_time() > ctx->deadline_us || !stackchan_speaker_free()) {
+            return false;
+        }
+        size_t n = frames > MUSE_AUDIO_CHUNK ? MUSE_AUDIO_CHUNK : frames;
+        muse_audio_write(pcm, n);
+        muse_state_poke();   /* playing is activity: no auto-sleep mid-sound */
+        pcm += n;
+        frames -= n;
+    }
+    return true;
+}
+
+static bool stackchan_audio_play(const uint8_t *data, size_t len, stackchan_audio_info_t *info, const char **error) {
+    stackchan_play_ctx_t ctx = { esp_timer_get_time() + (int64_t)STACKCHAN_AUDIO_PLAY_MAX_S * 1000000 };
+    stackchan_wake_playback(true);   /* never wake on its own sound */
+    bool ok = stackchan_audio_decode(data, len, MUSE_AUDIO_RATE, stackchan_audio_sink, &ctx, info, error);
+    if (info->frames_out) muse_audio_write_end();
+    stackchan_wake_playback(false);
+    return ok;
+}
+
+static uint8_t *stackchan_audio_load(const char *path, size_t *len, const char **error) {
+    uint8_t head[16];
+    size_t got = 0;
+    uint32_t size = 0;
+    if (!stackchan_sd_read(path, 0, head, sizeof(head), &got, &size, error)) return nullptr;
+    if (size > STACKCHAN_AUDIO_FILE_MAX) {
+        *error = "the file is over 2 MB";
+        return nullptr;
+    }
+    if (!size) {
+        *error = "the file is empty";
+        return nullptr;
+    }
+    uint8_t *data = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!data) {
+        *error = "out of memory for the file";
+        return nullptr;
+    }
+    uint32_t off = 0;
+    while (off < size) {
+        size_t want = size - off < STACKCHAN_AUDIO_LOAD_PIECE ? size - off : STACKCHAN_AUDIO_LOAD_PIECE;
+        uint32_t now = 0;
+        if (!stackchan_sd_read(path, off, data + off, want, &got, &now, error)) {
+            free(data);
+            return nullptr;
+        }
+        if (!got) break;   /* it shrank meanwhile */
+        off += got;
+    }
+    *len = off;
+    return data;
+}
+
+static cJSON *stackchan_audio_result(const char *path, bool ok, const stackchan_audio_info_t *info,
+                                     const char *error) {
+    if (!ok) return stackchan_error(error ? error : "playback failed");
+    cJSON *payload;
+    cJSON *result = stackchan_ok(&payload);
+    cJSON_AddStringToObject(payload, "path", path);
+    cJSON_AddStringToObject(payload, "format", info->format);
+    cJSON_AddNumberToObject(payload, "sample_rate", info->sample_rate);
+    cJSON_AddNumberToObject(payload, "channels", info->channels);
+    cJSON_AddNumberToObject(payload, "played_s", roundf(info->frames_out * 10.0f / MUSE_AUDIO_RATE) / 10);
+    cJSON_AddBoolToObject(payload, "stopped_early", info->stopped);
+    return result;
+}
+
+static void stackchan_audio_run(stackchan_audio_job_t *job) {
+    stackchan_audio_info_t info = {};
+    const char *error = nullptr;
+    if (!job->path) {
+        if (stackchan_speaker_free() && !muse_voice_resting()) {
+            stackchan_audio_play(stackchan_shutter_start, stackchan_shutter_end - stackchan_shutter_start, &info,
+                                 &error);
+        }
+        return;
+    }
+    size_t len = 0;
+    uint8_t *data = stackchan_audio_load(job->path, &len, &error);
+    if (!data) {
+        queue_result(job->generation, job->request_id, stackchan_error(error));
+        return;
+    }
+    if (muse_voice_in_call() || muse_voice_resting()) {
+        queue_result(job->generation, job->request_id,
+                     stackchan_error(muse_voice_in_call() ? "can't play during a live call"
+                                                          : "the speaker is off while the device sleeps"));
+    } else if (stackchan_speaker_free()) {
+        bool ok = stackchan_audio_play(data, len, &info, &error);
+        queue_result(job->generation, job->request_id, stackchan_audio_result(job->path, ok, &info, error));
+    } else {
+        cJSON *payload;
+        cJSON *result = stackchan_ok(&payload);
+        cJSON_AddStringToObject(payload, "path", job->path);
+        cJSON_AddBoolToObject(payload, "queued", true);
+        cJSON_AddStringToObject(payload, "plays", "when this turn ends");
+        queue_result(job->generation, job->request_id, result);
+        int64_t until = esp_timer_get_time() + (int64_t)STACKCHAN_AUDIO_WAIT_MAX_S * 1000000;
+        while (!stackchan_audio_stop.load() && esp_timer_get_time() < until &&
+               (muse_state_mode(nullptr) != MUSE_MODE_IDLE || muse_voice_in_call())) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        if (!stackchan_audio_stop.load() && esp_timer_get_time() < until && !muse_voice_resting()) {
+            stackchan_audio_play(data, len, &info, &error);
+        }
+    }
+    free(data);
+}
+
+static void stackchan_audio_task(void *arg) {
+    (void)arg;
+    for (;;) {
+        stackchan_audio_job_t job;
+        xQueueReceive(stackchan_audio_queue, &job, portMAX_DELAY);
+        stackchan_audio_run(&job);
+        free(job.path);
+        free(job.request_id);
+        stackchan_audio_busy.store(false);
+    }
+}
+
+/* False: a sound is already playing or waiting (or no memory). */
+static bool stackchan_audio_enqueue(const char *path, noise_ctrl_session_generation_t generation,
+                                    const char *request_id) {
+    bool idle = false;
+    if (!stackchan_audio_busy.compare_exchange_strong(idle, true)) return false;
+    if (!stackchan_audio_queue) {
+        stackchan_audio_queue = xQueueCreate(1, sizeof(stackchan_audio_job_t));
+        /* The decoders want a deep stack; PSRAM keeps it off internal RAM. */
+        if (!stackchan_audio_queue ||
+            xTaskCreatePinnedToCoreWithCaps(stackchan_audio_task, "stackchan_audio", 16384, nullptr, 5, nullptr,
+                                            tskNO_AFFINITY, MALLOC_CAP_SPIRAM) != pdPASS) {
+            if (stackchan_audio_queue) vQueueDelete(stackchan_audio_queue);
+            stackchan_audio_queue = nullptr;
+            stackchan_audio_busy.store(false);
+            return false;
+        }
+    }
+    stackchan_audio_job_t job = {};
+    job.path = path ? strdup(path) : nullptr;
+    job.generation = generation;
+    job.request_id = request_id ? strdup(request_id) : nullptr;
+    stackchan_audio_stop.store(false);
+    if ((path && !job.path) || (request_id && !job.request_id) ||
+        xQueueSend(stackchan_audio_queue, &job, 0) != pdTRUE) {
+        free(job.path);
+        free(job.request_id);
+        stackchan_audio_busy.store(false);
+        return false;
+    }
+    return true;
+}
+
+static void stackchan_audio_shutter(void) {
+    stackchan_audio_enqueue(nullptr, 0, nullptr);
+}
+
 static bool stackchan_invoke(const char *command, cJSON *params, noise_ctrl_session_generation_t generation,
                              const char *request_id) {
     cJSON *result;
@@ -580,6 +790,19 @@ static bool stackchan_invoke(const char *command, cJSON *params, noise_ctrl_sess
     else if (!strncmp(command, "sd.", 3) && stackchan_sd_command(command) >= 0) {
         if (stackchan_sd_start(command, params, generation, request_id)) return true;
         result = stackchan_error("the SD card is busy; try again");
+    }
+    else if (!strcmp(command, "audio.play")) {
+        const char *path = stackchan_sd_str(params, "path");
+        if (!path) result = stackchan_error("path is required");
+        else if (stackchan_audio_enqueue(path, generation, request_id)) return true;
+        else result = stackchan_error("a sound is already playing or waiting; audio.stop ends it");
+    }
+    else if (!strcmp(command, "audio.stop")) {
+        bool was = stackchan_audio_busy.load();
+        stackchan_audio_stop.store(true);
+        cJSON *payload;
+        result = stackchan_ok(&payload);
+        cJSON_AddBoolToObject(payload, "stopped", was);
     }
     else if (!strcmp(command, "camera.capture")) {
         if (stackchan_camera_start(generation, request_id)) return true;

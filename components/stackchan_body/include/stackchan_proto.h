@@ -116,6 +116,41 @@ bool stackchan_sd_path(const char *root, const char *rel, char *out, size_t out_
  * that aren't UTF-8 at all. */
 long stackchan_utf8_prefix(const uint8_t *p, size_t len);
 
+/* audio.play: a file's format from its first bytes (12 are enough). */
+typedef enum {
+    STACKCHAN_AUDIO_UNKNOWN = 0,
+    STACKCHAN_AUDIO_WAV,
+    STACKCHAN_AUDIO_MP3,
+    STACKCHAN_AUDIO_OGG,   /* Opus or Vorbis */
+    STACKCHAN_AUDIO_FLAC,
+    STACKCHAN_AUDIO_AAC,   /* ADTS */
+    STACKCHAN_AUDIO_M4A,
+} stackchan_audio_kind_t;
+
+stackchan_audio_kind_t stackchan_audio_kind(const uint8_t *head, size_t len);
+const char *stackchan_audio_kind_name(stackchan_audio_kind_t kind);
+
+/* Interleaved little-endian PCM of 8 (unsigned, as WAV has it), 16, 24 or 32
+ * bits mixed down to mono 16-bit. Returns the frames written to out, 0 for
+ * an unsupported layout. */
+size_t stackchan_pcm_to_mono(const uint8_t *in, size_t bytes, unsigned bits, unsigned channels, int16_t *out);
+
+/* Streaming rate conversion for the speaker's 16 kHz: down by averaging the
+ * input samples each output covers, up by linear interpolation. */
+typedef struct {
+    uint32_t in_rate, out_rate;
+    uint32_t phase;
+    int32_t sum;
+    uint32_t count;
+    int16_t prev;
+    bool primed;
+} stackchan_resampler_t;
+
+void stackchan_resampler_init(stackchan_resampler_t *r, uint32_t in_rate, uint32_t out_rate);
+/* The most frames stackchan_resample() writes for n in. */
+size_t stackchan_resample_max(const stackchan_resampler_t *r, size_t n);
+size_t stackchan_resample(stackchan_resampler_t *r, const int16_t *in, size_t n, int16_t *out);
+
 void stackchan_touch_zones(uint8_t output, uint8_t zones[3]);
 
 typedef struct {

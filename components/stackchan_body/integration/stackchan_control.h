@@ -8,6 +8,7 @@
 #pragma once
 
 #include <math.h>
+#include <atomic>
 #include <stdio.h>
 #include <string.h>
 
@@ -17,12 +18,27 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "mbedtls/base64.h"
+/* These two have no extern "C" of their own. */
+extern "C" {
+#include "muse_audio.h"
+#include "muse_voice.h"
+}
+#include "muse_state.h"
+#include "stackchan_audio.h"
 #include "stackchan_body.h"
 #include "stackchan_camera.h"
 #include "stackchan_help.h"
 #include "stackchan_sd.h"
 #if CONFIG_MUSE_GADGET_BLE_SESSION
 #include "mg_ble.h"
+#endif
+
+/* muse_wakeword_glue.h doesn't compile as C++ with the wake word off. */
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+extern "C" void muse_wakeword_set_playback(bool on);
+#define stackchan_wake_playback(on) muse_wakeword_set_playback(on)
+#else
+#define stackchan_wake_playback(on) ((void)0)
 #endif
 
 static void stackchan_register_commands(cJSON *commands);

@@ -181,6 +181,93 @@ static void test_utf8(void)
     assert(stackchan_utf8_prefix(broken_tail, 3) == -1);
 }
 
+static void test_audio_kind(void)
+{
+    const uint8_t wav[12] = { 'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E' };
+    const uint8_t riff_avi[12] = { 'R', 'I', 'F', 'F', 0, 0, 0, 0, 'A', 'V', 'I', ' ' };
+    const uint8_t ogg[4] = { 'O', 'g', 'g', 'S' };
+    const uint8_t flac[4] = { 'f', 'L', 'a', 'C' };
+    const uint8_t m4a[8] = { 0, 0, 0, 0x20, 'f', 't', 'y', 'p' };
+    const uint8_t id3[3] = { 'I', 'D', '3' };
+    const uint8_t mp3_sync[2] = { 0xFF, 0xFB };   /* MPEG-1 layer III */
+    const uint8_t adts[2] = { 0xFF, 0xF1 };       /* layer bits 00 */
+    const uint8_t text[4] = { 'h', 'i', '!', '\n' };
+    assert(stackchan_audio_kind(wav, 12) == STACKCHAN_AUDIO_WAV);
+    assert(stackchan_audio_kind(wav, 11) == STACKCHAN_AUDIO_UNKNOWN);
+    assert(stackchan_audio_kind(riff_avi, 12) == STACKCHAN_AUDIO_UNKNOWN);
+    assert(stackchan_audio_kind(ogg, 4) == STACKCHAN_AUDIO_OGG);
+    assert(stackchan_audio_kind(flac, 4) == STACKCHAN_AUDIO_FLAC);
+    assert(stackchan_audio_kind(m4a, 8) == STACKCHAN_AUDIO_M4A);
+    assert(stackchan_audio_kind(id3, 3) == STACKCHAN_AUDIO_MP3);
+    assert(stackchan_audio_kind(mp3_sync, 2) == STACKCHAN_AUDIO_MP3);
+    assert(stackchan_audio_kind(adts, 2) == STACKCHAN_AUDIO_AAC);
+    assert(stackchan_audio_kind(text, 4) == STACKCHAN_AUDIO_UNKNOWN);
+    assert(stackchan_audio_kind(NULL, 0) == STACKCHAN_AUDIO_UNKNOWN);
+    assert(!strcmp(stackchan_audio_kind_name(STACKCHAN_AUDIO_OGG), "ogg"));
+}
+
+static void test_pcm_to_mono(void)
+{
+    int16_t out[4];
+    const int16_t stereo16[4] = { 1000, 3000, -32768, -32768 };
+    assert(stackchan_pcm_to_mono((const uint8_t *)stereo16, sizeof(stereo16), 16, 2, out) == 2);
+    assert(out[0] == 2000 && out[1] == -32768);
+    const uint8_t u8[3] = { 128, 255, 0 };
+    assert(stackchan_pcm_to_mono(u8, 3, 8, 1, out) == 3);
+    assert(out[0] == 0 && out[1] == 127 * 256 && out[2] == -32768);
+    const uint8_t s24[6] = { 0x00, 0x00, 0x80, 0xFF, 0xFF, 0x7F };   /* min, max */
+    assert(stackchan_pcm_to_mono(s24, 6, 24, 1, out) == 2);
+    assert(out[0] == -32768 && out[1] == 32767);
+    const uint8_t s32[4] = { 0x00, 0x00, 0x00, 0x40 };   /* +0.5 */
+    assert(stackchan_pcm_to_mono(s32, 4, 32, 1, out) == 1 && out[0] == 16384);
+    assert(stackchan_pcm_to_mono(s32, 3, 16, 2, out) == 0);   /* a partial frame isn't one */
+    assert(stackchan_pcm_to_mono(s32, 4, 12, 1, out) == 0);
+    assert(stackchan_pcm_to_mono(s32, 4, 16, 0, out) == 0);
+}
+
+/* Feeds n samples of a constant in uneven pieces; returns the frames out. */
+static size_t resample_all(uint32_t in_rate, uint32_t out_rate, size_t n, int16_t value)
+{
+    static int16_t in[50000], out[50000];
+    for (size_t i = 0; i < n; i++) in[i] = value;
+    stackchan_resampler_t r;
+    stackchan_resampler_init(&r, in_rate, out_rate);
+    size_t total = 0;
+    for (size_t off = 0; off < n;) {
+        size_t piece = n - off < 777 ? n - off : 777;
+        size_t got = stackchan_resample(&r, in + off, piece, out + total);
+        assert(got <= stackchan_resample_max(&r, piece));
+        for (size_t k = 0; k < got; k++) assert(out[total + k] == value);
+        total += got;
+        off += piece;
+    }
+    return total;
+}
+
+static void test_resample(void)
+{
+    assert(resample_all(16000, 16000, 16000, 1234) == 16000);
+    assert(resample_all(48000, 16000, 48000, -500) == 16000);
+    size_t from_cd = resample_all(44100, 16000, 44100, 300);
+    assert(from_cd >= 15999 && from_cd <= 16001);
+    size_t from_8k = resample_all(8000, 16000, 8000, 7);
+    assert(from_8k >= 15999 && from_8k <= 16001);
+    size_t from_22k = resample_all(22050, 16000, 22050, -32768);
+    assert(from_22k >= 15999 && from_22k <= 16001);
+
+    /* Down: each output is the mean of the inputs it covers. */
+    const int16_t ramp[6] = { 0, 3, 6, 9, 12, 15 };
+    int16_t out[8];
+    stackchan_resampler_t r;
+    stackchan_resampler_init(&r, 48000, 16000);
+    assert(stackchan_resample(&r, ramp, 6, out) == 2 && out[0] == 3 && out[1] == 12);
+    /* Up: halfway samples are interpolated. */
+    const int16_t steps[3] = { 0, 100, 200 };
+    stackchan_resampler_init(&r, 8000, 16000);
+    size_t n = stackchan_resample(&r, steps, 3, out);
+    assert(n == 6 && out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 50 && out[4] == 100 && out[5] == 150);
+}
+
 static void test_help(void)
 {
     assert(stackchan_help(NULL) && strstr(stackchan_help(NULL), "stackchan.help"));
@@ -198,6 +285,9 @@ int main(void)
     test_help();
     test_sd_path();
     test_utf8();
+    test_audio_kind();
+    test_pcm_to_mono();
+    test_resample();
     test_scs_packets();
     test_angles();
     test_motions();
@@ -240,13 +330,14 @@ class StackchanProtoTest(unittest.TestCase):
 
     def test_commands_advertised_and_dispatched(self):
         inc = (COMPONENT / "integration" / "stackchan_control.inc").read_text(encoding="utf-8")
-        for command in ("stackchan.look", "stackchan.motion", "stackchan.leds", "stackchan.status", "stackchan.help"):
-            self.assertEqual(inc.count(f'"{command}"'), 2, command)   # add_command and the dispatch
+        for command in ("stackchan.look", "stackchan.motion", "stackchan.leds", "stackchan.status", "stackchan.help",
+                        "audio.play", "audio.stop"):
+            self.assertGreaterEqual(inc.count(f'"{command}"'), 2, command)   # add_command and the dispatch
 
     def test_every_command_has_help(self):
         inc = (COMPONENT / "integration" / "stackchan_control.inc").read_text(encoding="utf-8")
         advertised = set(re.findall(r'add_command\(commands, "([a-z_.]+)"', inc)) - {"stackchan.help"}
-        self.assertGreaterEqual(len(advertised), 9)
+        self.assertGreaterEqual(len(advertised), 11)
         help_c = (COMPONENT / "stackchan_help.c").read_text(encoding="utf-8")
         topics = set(re.findall(r'^    \{ "([a-z_.]+)",', help_c, re.M))
         self.assertEqual(advertised - topics, set(), "commands without a stackchan.help topic")

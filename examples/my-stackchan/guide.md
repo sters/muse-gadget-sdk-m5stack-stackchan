@@ -4,7 +4,7 @@ The StackChan on my desk: an M5Stack CoreS3 face on a body whose head turns
 (yaw) and tilts (pitch), with 12 RGB LEDs, a touch strip on its head, a
 camera and a microSD card.
 
-Before you first use a stackchan.*, sd.* or camera.capture command in a
+Before you first use a stackchan.*, sd.*, audio.* or camera.capture command in a
 conversation, call `stackchan.help` with its name for the details.
 
 When someone says hello, or you greet them, call `my.greet`: it nods and

@@ -10,7 +10,8 @@ static const char OVERVIEW[] =
     "- stackchan.leds: the body's 12 RGB LEDs\n"
     "- stackchan.status: head position, body parts, head pats\n"
     "- camera.capture: a photo from the face's camera\n"
-    "- sd.list, sd.read, sd.write, sd.delete: files on the microSD card (topic \"sd\" for all four)\n";
+    "- sd.list, sd.read, sd.write, sd.delete: files on the microSD card (topic \"sd\" for all four)\n"
+    "- audio.play, audio.stop: play a sound file from the microSD card on the speaker\n";
 
 #define SD_PATHS \
     "Paths are from the card's root, e.g. notes/today.txt; \"\" or \"/\" is the root. Names are ASCII " \
@@ -78,7 +79,21 @@ const stackchan_help_t STACKCHAN_HELP[] = {
       "## camera.capture\n"
       "No parameters. Takes one 320x240 JPEG from the camera in the face, above the screen, in about 2 s, "
       "and returns it as format jpeg-base64 in data_base64. It sees what the robot faces: turn the head "
-      "with stackchan.look first to aim it. Only one capture runs at a time (\"camera busy\").\n" },
+      "with stackchan.look first to aim it. Only one capture runs at a time (\"camera busy\"). A shutter "
+      "sound plays as it's taken, unless the speaker is in use.\n" },
+    { "audio.play",
+      "## audio.play\n"
+      "path (required): a sound file on the microSD card, as the sd.* commands take it, up to 2 MB: WAV, "
+      "MP3, Ogg Opus (.opus/.ogg), Ogg Vorbis, FLAC, AAC (ADTS) or M4A, any sample rate, mono or stereo "
+      "(mixed down; the speaker is mono 16 kHz). The format comes from the file's contents, not its name.\n"
+      "Muse's voice shares the speaker, so call it before you say anything in that turn: then it plays at "
+      "once and returns when the sound is over (played_s, stopped_early), at most 60 s of it. Called after "
+      "you've spoken, it returns queued: true and plays when the turn ends. It stops early when the user "
+      "starts talking. One sound at a time; audio.stop ends it. To put a file on the card, use sd.write.\n" },
+    { "audio.stop",
+      "## audio.stop\n"
+      "No parameters. Stops what audio.play is playing, or a sound waiting for the turn to end. stopped "
+      "says whether there was one.\n" },
     { "sd", "# microSD card\n" SD_PATHS SD_LIST SD_READ SD_WRITE SD_DELETE },
     { "sd.list", SD_LIST SD_PATHS },
     { "sd.read", SD_READ SD_PATHS },
