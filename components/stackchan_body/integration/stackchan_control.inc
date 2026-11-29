@@ -135,10 +135,11 @@ static void stackchan_camera_run(stackchan_camera_job_t *job) {
 static QueueHandle_t stackchan_camera_queue;
 
 static void stackchan_camera_task(void *arg) {
-    (void)arg;
+    /* Its argument, not the global: the global is set only after this task starts. */
+    QueueHandle_t queue = (QueueHandle_t)arg;
     for (;;) {
         stackchan_camera_job_t job;
-        xQueueReceive(stackchan_camera_queue, &job, portMAX_DELAY);
+        xQueueReceive(queue, &job, portMAX_DELAY);
         stackchan_camera_run(&job);
         free(job.request_id);
     }
@@ -151,7 +152,7 @@ static bool stackchan_camera_worker(void) {
     static std::once_flag once;
     std::call_once(once, [] {
         QueueHandle_t q = xQueueCreate(1, sizeof(stackchan_camera_job_t));
-        if (q && xTaskCreatePinnedToCoreWithCaps(stackchan_camera_task, "camera_capture", 8192, nullptr, 4, nullptr,
+        if (q && xTaskCreatePinnedToCoreWithCaps(stackchan_camera_task, "camera_capture", 8192, q, 4, nullptr,
                                                  tskNO_AFFINITY, MALLOC_CAP_SPIRAM) == pdPASS) {
             stackchan_camera_queue = q;
         } else if (q) {
@@ -763,10 +764,11 @@ static QueueHandle_t stackchan_sd_queue;
 
 /* One worker, so card operations never overlap. */
 static void stackchan_sd_task(void *arg) {
-    (void)arg;
+    /* Its argument, not the global: the global is set only after this task starts. */
+    QueueHandle_t queue = (QueueHandle_t)arg;
     for (;;) {
         stackchan_sd_job_t job;
-        xQueueReceive(stackchan_sd_queue, &job, portMAX_DELAY);
+        xQueueReceive(queue, &job, portMAX_DELAY);
         cJSON *result = job.command == STACKCHAN_SD_LIST ? stackchan_sd_list_result(job.params)
                       : job.command == STACKCHAN_SD_READ ? stackchan_sd_read_result(job.params)
                       : job.command == STACKCHAN_SD_WRITE ? stackchan_sd_write_result(job.params)
@@ -785,7 +787,7 @@ static bool stackchan_sd_start(const char *command, cJSON *params, noise_ctrl_se
     /* PSRAM stack, as the camera's: internal RAM is what the camera runs short of. */
     std::call_once(once, [] {
         QueueHandle_t q = xQueueCreate(4, sizeof(stackchan_sd_job_t));
-        if (q && xTaskCreatePinnedToCoreWithCaps(stackchan_sd_task, "stackchan_sd", 8192, nullptr, 4, nullptr,
+        if (q && xTaskCreatePinnedToCoreWithCaps(stackchan_sd_task, "stackchan_sd", 8192, q, 4, nullptr,
                                                  tskNO_AFFINITY, MALLOC_CAP_SPIRAM) == pdPASS) {
             stackchan_sd_queue = q;
         } else if (q) {
@@ -1248,10 +1250,11 @@ static void stackchan_timeline_run(stackchan_step_t *steps, int count, cJSON *pa
 }
 
 static void stackchan_timeline_task(void *arg) {
-    (void)arg;
+    /* Its argument, not the global: the global is set only after this task starts. */
+    QueueHandle_t queue = (QueueHandle_t)arg;
     for (;;) {
         stackchan_timeline_job_t job;
-        xQueueReceive(stackchan_timeline_queue, &job, portMAX_DELAY);
+        xQueueReceive(queue, &job, portMAX_DELAY);
         char error[160] = "";
         cJSON *source = nullptr;
         int count = 0;
@@ -1312,7 +1315,7 @@ static bool stackchan_timeline_start(cJSON *params, noise_ctrl_session_generatio
     /* PSRAM stack, as the others': internal RAM is what runs short. */
     std::call_once(once, [] {
         QueueHandle_t q = xQueueCreate(1, sizeof(stackchan_timeline_job_t));
-        if (q && xTaskCreatePinnedToCoreWithCaps(stackchan_timeline_task, "stackchan_timeline", 8192, nullptr, 5,
+        if (q && xTaskCreatePinnedToCoreWithCaps(stackchan_timeline_task, "stackchan_timeline", 8192, q, 5,
                                                  nullptr, tskNO_AFFINITY, MALLOC_CAP_SPIRAM) == pdPASS) {
             stackchan_timeline_queue = q;
         } else if (q) {
