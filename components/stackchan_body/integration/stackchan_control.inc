@@ -111,8 +111,7 @@ typedef struct {
     bool console;   /* the frame stays on the USB cable: no token proof needed */
 } stackchan_camera_job_t;
 
-static void stackchan_camera_task(void *arg) {
-    stackchan_camera_job_t *job = (stackchan_camera_job_t *)arg;
+static void stackchan_camera_run(stackchan_camera_job_t *job) {
     uint8_t *jpeg = nullptr;
     size_t len = 0;
     const char *error = nullptr;
@@ -145,25 +144,48 @@ static void stackchan_camera_task(void *arg) {
     }
     free(b64);
     stackchan_reply(job->generation, job->request_id, result);
-    free(job->request_id);
-    free(job);
-    vTaskDelete(nullptr);
+}
+
+static QueueHandle_t stackchan_camera_queue;
+
+static void stackchan_camera_task(void *arg) {
+    (void)arg;
+    for (;;) {
+        stackchan_camera_job_t job;
+        xQueueReceive(stackchan_camera_queue, &job, portMAX_DELAY);
+        stackchan_camera_run(&job);
+        free(job.request_id);
+    }
+}
+
+/* Its stack in PSRAM: streaming takes about 16 KB of internal RAM, and on
+ * hardware the free internal RAM fell to 1.5 KB with an 8 KB internal stack
+ * on top. */
+static bool stackchan_camera_worker(void) {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        QueueHandle_t q = xQueueCreate(1, sizeof(stackchan_camera_job_t));
+        if (q && xTaskCreatePinnedToCoreWithCaps(stackchan_camera_task, "camera_capture", 8192, nullptr, 4, nullptr,
+                                                 tskNO_AFFINITY, MALLOC_CAP_SPIRAM) == pdPASS) {
+            stackchan_camera_queue = q;
+        } else if (q) {
+            vQueueDelete(q);
+        }
+    });
+    return stackchan_camera_queue != nullptr;
 }
 
 /* True when the job owns the reply; false means reply with the error now. */
 static bool stackchan_camera_start(noise_ctrl_session_generation_t generation, const char *request_id) {
     bool console = stackchan_from_console(generation, request_id);
     if (!console && !stackchan_camera_output_ok()) return false;
-    stackchan_camera_job_t *job = (stackchan_camera_job_t *)calloc(1, sizeof(*job));
-    if (!job || !(job->request_id = strdup(request_id))) {
-        free(job);
-        return false;
-    }
-    job->generation = generation;
-    job->console = console;
-    if (xTaskCreate(stackchan_camera_task, "camera_capture", 8192, job, 4, nullptr) != pdPASS) {
-        free(job->request_id);
-        free(job);
+    if (!stackchan_camera_worker()) return false;
+    stackchan_camera_job_t job = {};
+    job.generation = generation;
+    job.console = console;
+    job.request_id = strdup(request_id);
+    if (!job.request_id || xQueueSend(stackchan_camera_queue, &job, 0) != pdTRUE) {
+        free(job.request_id);
         return false;
     }
     return true;
@@ -588,12 +610,18 @@ static void stackchan_sd_task(void *arg) {
 
 static bool stackchan_sd_start(const char *command, cJSON *params, noise_ctrl_session_generation_t generation,
                                const char *request_id) {
-    if (!stackchan_sd_queue) {
-        stackchan_sd_queue = xQueueCreate(4, sizeof(stackchan_sd_job_t));
-        if (!stackchan_sd_queue || xTaskCreate(stackchan_sd_task, "stackchan_sd", 6144, nullptr, 4, nullptr) != pdPASS) {
-            return false;
+    static std::once_flag once;
+    /* PSRAM stack, as the camera's: internal RAM is what the camera runs short of. */
+    std::call_once(once, [] {
+        QueueHandle_t q = xQueueCreate(4, sizeof(stackchan_sd_job_t));
+        if (q && xTaskCreatePinnedToCoreWithCaps(stackchan_sd_task, "stackchan_sd", 6144, nullptr, 4, nullptr,
+                                                 tskNO_AFFINITY, MALLOC_CAP_SPIRAM) == pdPASS) {
+            stackchan_sd_queue = q;
+        } else if (q) {
+            vQueueDelete(q);
         }
-    }
+    });
+    if (!stackchan_sd_queue) return false;
     stackchan_sd_job_t job = {};
     job.command = stackchan_sd_command(command);
     job.generation = generation;

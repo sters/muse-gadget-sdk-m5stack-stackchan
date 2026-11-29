@@ -80,6 +80,8 @@ static const char *grab(uint8_t **jpeg, size_t *jpeg_len)
     size_t buf_len[BUFFERS] = { 0 };
     int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     bool streaming = false;
+    uint8_t *frame = NULL;
+    size_t frame_len = 0;
 
     struct v4l2_format fmt = {
         .type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
@@ -127,7 +129,17 @@ static const char *grab(uint8_t **jpeg, size_t *jpeg_len)
         bool good = (b.flags & V4L2_BUF_FLAG_DONE) && b.index < BUFFERS && b.bytesused >= WIDTH * HEIGHT * 2 &&
                     b.bytesused <= buf_len[b.index];
         if (good && esp_timer_get_time() - start >= SETTLE_US) {
-            error = encode(buf[b.index], b.bytesused, jpeg, jpeg_len);
+            /* Encoded after the stream stops: the encoder's work memory is
+             * internal, and the stream's DMA buffer leaves too little of it. */
+            /* 16-byte aligned: the encoder's fast path on the S3 needs it. */
+            frame = heap_caps_aligned_alloc(16, b.bytesused, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (frame) {
+                memcpy(frame, buf[b.index], b.bytesused);
+                frame_len = b.bytesused;
+                error = NULL;
+            } else {
+                error = "camera memory allocation failed";
+            }
             ioctl(fd, VIDIOC_QBUF, &b);
             break;
         }
@@ -146,6 +158,10 @@ out:
         }
     }
     close(fd);
+    if (frame) {
+        error = encode(frame, frame_len, jpeg, jpeg_len);
+        free(frame);
+    }
     return error;
 }
 
