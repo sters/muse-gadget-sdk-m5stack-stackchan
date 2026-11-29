@@ -1021,12 +1021,16 @@ static bool stackchan_timeline_wait(int64_t us) {
     }
 }
 
-static void stackchan_timeline_step(stackchan_step_t *st, bool *sounded, bool *pictured, cJSON *errors) {
+typedef struct {
+    bool sounded, pictured, lit, moved;
+} stackchan_timeline_used_t;
+
+static void stackchan_timeline_step(stackchan_step_t *st, stackchan_timeline_used_t *used, cJSON *errors) {
     const char *error = nullptr;
     cJSON *result = nullptr;
-    if (!strcmp(st->command, "stackchan.look")) result = stackchan_look(st->params);
-    else if (!strcmp(st->command, "stackchan.motion")) result = stackchan_motion(st->params);
-    else if (!strcmp(st->command, "stackchan.leds")) result = stackchan_leds(st->params);
+    if (!strcmp(st->command, "stackchan.look")) result = stackchan_look(st->params), used->moved = true;
+    else if (!strcmp(st->command, "stackchan.motion")) result = stackchan_motion(st->params), used->moved = true;
+    else if (!strcmp(st->command, "stackchan.leds")) result = stackchan_leds(st->params), used->lit = true;
     else if (!strcmp(st->command, "audio.stop")) stackchan_audio_stop.store(true);
     else if (!strcmp(st->command, "sd.show_image")) {
         int w = 0, h = 0;
@@ -1037,7 +1041,7 @@ static void stackchan_timeline_step(stackchan_step_t *st, bool *sounded, bool *p
         } else {
             muse_ui_image_done();
             muse_ui_image_hide_after((int)(st->image_s * 1000));
-            *pictured = true;
+            used->pictured = true;
         }
     } else if (!strcmp(st->command, "audio.play")) {
         /* A sound still playing, the timeline's own or not, gives way. */
@@ -1050,7 +1054,7 @@ static void stackchan_timeline_step(stackchan_step_t *st, bool *sounded, bool *p
             error = "the speaker is in use";
         } else if (stackchan_audio_enqueue(nullptr, 0, nullptr, true, st->sound, st->sound_len, true)) {
             st->sound = nullptr;   /* the audio task frees it */
-            *sounded = true;
+            used->sounded = true;
         } else {
             error = "another sound is still playing";
         }
@@ -1074,7 +1078,8 @@ static void stackchan_timeline_step(stackchan_step_t *st, bool *sounded, bool *p
 /* Runs the steps; the result's payload gets ran, errors and stopped_early. */
 static void stackchan_timeline_run(stackchan_step_t *steps, int count, cJSON *payload) {
     cJSON *errors = cJSON_CreateArray();
-    bool sounded = false, pictured = false, stopped = false;
+    stackchan_timeline_used_t used = {};
+    bool stopped = false;
     int ran = 0;
     int64_t t0 = esp_timer_get_time();
     for (int i = 0; i < count; i++) {
@@ -1082,17 +1087,23 @@ static void stackchan_timeline_run(stackchan_step_t *steps, int count, cJSON *pa
             stopped = true;
             break;
         }
-        stackchan_timeline_step(&steps[i], &sounded, &pictured, errors);
+        stackchan_timeline_step(&steps[i], &used, errors);
         ran++;
     }
     /* Over when its sound is, so Muse doesn't speak over it. */
-    while (!stopped && sounded && stackchan_audio_busy.load()) {
+    while (!stopped && used.sounded && stackchan_audio_busy.load()) {
         if (stackchan_timeline_interrupted()) stopped = true;
         vTaskDelay(pdMS_TO_TICKS(50));
     }
+    /* Cut short, its later steps can't undo what it started: undone here. */
     if (stopped) {
-        if (sounded) stackchan_audio_stop.store(true);
-        if (pictured) muse_ui_image_hide();
+        if (used.sounded) stackchan_audio_stop.store(true);
+        if (used.pictured) muse_ui_image_hide();
+        if (used.lit) stackchan_body_leds(STACKCHAN_SIDE_BOTH, 0, 0, 0, STACKCHAN_LED_SOLID, 0);
+        if (used.moved) {
+            const float yaw = 0, pitch = 15;
+            stackchan_body_look(&yaw, &pitch, 90, false);
+        }
     }
     cJSON_AddNumberToObject(payload, "ran", ran);
     cJSON_AddNumberToObject(payload, "elapsed_s", roundf((esp_timer_get_time() - t0) / 100000.0f) / 10);

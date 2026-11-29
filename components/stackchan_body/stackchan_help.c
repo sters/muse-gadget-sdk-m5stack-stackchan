@@ -124,12 +124,13 @@ const stackchan_help_t STACKCHAN_HELP[] = {
       "step. start after_reply returns at once (queued: true) and runs it when your reply is over. "
       "start now runs it at once and returns when it's over, its last sound included (ran, elapsed_s, "
       "stopped_early, errors: steps that failed as they ran): call it before you say anything, as its "
-      "sounds can't play over your voice. It stops when the user starts talking or on timeline.stop. A "
-      "sound in a step stops the one before it. One timeline at a time.\n" },
+      "sounds can't play over your voice. It stops when the user starts talking or on timeline.stop, "
+      "and then puts things back: its sound and picture end, its LEDs go dark and the head returns to "
+      "yaw 0, pitch 15. A sound in a step stops the one before it. One timeline at a time.\n" },
     { "timeline.stop",
       "## timeline.stop\n"
-      "No parameters. Stops the running timeline, or one waiting for your reply to end, with its sound "
-      "and picture. stopped says whether there was one.\n" },
+      "No parameters. Stops the running timeline, or one waiting for your reply to end, and puts its "
+      "sound, picture, LEDs and head back. stopped says whether there was one.\n" },
     { "sd", "# microSD card\n" SD_PATHS SD_LIST SD_READ SD_WRITE SD_DELETE SD_SHOW_IMAGE },
     { "sd.list", SD_LIST SD_PATHS },
     { "sd.read", SD_READ SD_PATHS },
