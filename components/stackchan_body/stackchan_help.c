@@ -11,6 +11,7 @@ static const char OVERVIEW[] =
     "- stackchan.status: head position, body parts, head pats\n"
     "- camera.capture: a photo from the face's camera\n"
     "- sd.list, sd.read, sd.write, sd.delete: files on the microSD card (topic \"sd\" for all four)\n"
+    "- sd.fetch: copy a file from your VM onto the card, fast (use it, not sd.write, for pictures and sounds)\n"
     "- sd.show_image: show a JPEG from the microSD card on the screen\n"
     "- audio.play, audio.stop: play a sound file from the microSD card on the speaker\n"
     "- timeline.play, timeline.stop: a show of pictures, sounds, head moves and LEDs at set times\n";
@@ -41,7 +42,16 @@ static const char OVERVIEW[] =
     "path (required), text or data_base64 (exactly one), append (default false: replace the file).\n" \
     "Creates the file and any missing directories. Send at most about 8 KB per call (the message limit): " \
     "write a larger file as a first call, then calls with append: true. Returns written (bytes) and size " \
-    "(the file's size after).\n"
+    "(the file's size after). For anything but a short text, use sd.fetch instead: it's far faster.\n"
+
+#define SD_FETCH \
+    "## sd.fetch\n" \
+    "vm_path (required): a file on your VM, relative to its home folder, e.g. workspace/cat.jpg. path " \
+    "(required): where it goes on the card; an existing file is replaced, missing directories made.\n" \
+    "The device downloads it over its own connection, so its bytes don't pass through your words as " \
+    "sd.write's do: save a picture, a sound or a long timeline on your VM (make it, download it, write " \
+    "it), then fetch it. Up to 16 MB. Returns path, bytes and seconds. Fails with \"no such file on your " \
+    "VM\" for a wrong vm_path; a download cut short leaves no file.\n"
 
 #define SD_DELETE \
     "## sd.delete\n" \
@@ -131,12 +141,13 @@ const stackchan_help_t STACKCHAN_HELP[] = {
       "## timeline.stop\n"
       "No parameters. Stops the running timeline, or one waiting for your reply to end, and puts its "
       "sound, picture, LEDs and head back. stopped says whether there was one.\n" },
-    { "sd", "# microSD card\n" SD_PATHS SD_LIST SD_READ SD_WRITE SD_DELETE SD_SHOW_IMAGE },
+    { "sd", "# microSD card\n" SD_PATHS SD_LIST SD_READ SD_WRITE SD_FETCH SD_DELETE SD_SHOW_IMAGE },
     { "sd.list", SD_LIST SD_PATHS },
     { "sd.read", SD_READ SD_PATHS },
     { "sd.write", SD_WRITE SD_PATHS },
     { "sd.delete", SD_DELETE SD_PATHS },
     { "sd.show_image", SD_SHOW_IMAGE SD_PATHS },
+    { "sd.fetch", SD_FETCH SD_PATHS },
 };
 
 const size_t STACKCHAN_HELP_COUNT = sizeof(STACKCHAN_HELP) / sizeof(STACKCHAN_HELP[0]);

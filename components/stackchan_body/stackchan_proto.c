@@ -5,6 +5,7 @@
 #include "stackchan_proto.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifndef M_PI
@@ -506,4 +507,30 @@ bool stackchan_image_fit(int src_w, int src_h, int max_w, int max_h, int *w, int
     *w = (int)fw;
     *h = (int)fh;
     return true;
+}
+
+char *stackchan_vm_file_url(const char *path)
+{
+    static const char prefix[] = "/fs/raw/", hex[] = "0123456789ABCDEF";
+    while (*path == '/') {
+        path++;
+    }
+    char *out = malloc(sizeof(prefix) + strlen(path) * 3);
+    if (!out) {
+        return NULL;
+    }
+    char *p = out + sizeof(prefix) - 1;
+    memcpy(out, prefix, sizeof(prefix) - 1);
+    for (const unsigned char *c = (const unsigned char *)path; *c; c++) {
+        if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') ||
+            strchr("-._~/", *c)) {
+            *p++ = (char)*c;
+        } else {
+            *p++ = '%';
+            *p++ = hex[*c >> 4];
+            *p++ = hex[*c & 15];
+        }
+    }
+    *p = 0;
+    return out;
 }

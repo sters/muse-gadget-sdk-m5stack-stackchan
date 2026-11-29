@@ -23,6 +23,7 @@ itself is unmodified (`esp32/docs/product-integration.md` in the SDK):
 | `stackchan.status` | Head position, the motion playing, which parts answered, head pats and strokes |
 | `camera.capture` | A 320x240 JPEG from the CoreS3's camera (GC0308), the same command and result as the SDK's camera boards, with a shutter sound. About 2 s |
 | `sd.list`, `sd.read`, `sd.write`, `sd.delete` | Files on the microSD card, in chunks of up to 8 KB |
+| `sd.fetch` | Copy a file from Muse's VM onto the card, downloaded by the device itself: far faster than `sd.write`, whose bytes Muse has to write out |
 | `sd.show_image` | Show a JPEG from the microSD card on the screen, shrunk to fit 320x240, for a while |
 | `audio.play`, `audio.stop` | Play a sound file from the microSD card after Muse's reply, or at once with `now` (WAV, MP3, Ogg Opus/Vorbis, FLAC, AAC, M4A; up to 2 MB, 60 s) |
 | `timeline.play`, `timeline.stop` | A show: those commands at set times, from the request or a JSON file on the card, its pictures and sounds read before it starts |
@@ -211,7 +212,7 @@ doesn't register at all past it. Each connection logs the commands' size
 (`link.register's commands: ... bytes`), as an error from 7.5 KB, and
 `tools/stackchan.py register` shows it. Measured with Muse's own commands,
 about 2.4 KB, and the rest of the message, about 0.4 KB, this layer's take
-2.8 KB; the host tests hold them under 3.5 KB.
+3.5 KB; the host tests hold them under 4 KB.
 
 ## Tests
 

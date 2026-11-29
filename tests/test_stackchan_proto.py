@@ -15,6 +15,7 @@ HARNESS = r'''
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "stackchan_proto.h"
 #include "stackchan_help.h"
@@ -282,6 +283,19 @@ static void test_image_fit(void)
     assert(!stackchan_image_fit(0, 10, 320, 240, &w, &h));
 }
 
+static void test_vm_file_url(void)
+{
+    char *u = stackchan_vm_file_url("workspace/cat pic.jpg");
+    assert(u && !strcmp(u, "/fs/raw/workspace/cat%20pic.jpg"));
+    free(u);
+    u = stackchan_vm_file_url("//a/b~c_d-e.f");
+    assert(u && !strcmp(u, "/fs/raw/a/b~c_d-e.f"));
+    free(u);
+    u = stackchan_vm_file_url("ねこ?#");
+    assert(u && !strcmp(u, "/fs/raw/%E3%81%AD%E3%81%93%3F%23"));
+    free(u);
+}
+
 static void test_help(void)
 {
     assert(stackchan_help(NULL) && strstr(stackchan_help(NULL), "stackchan.help"));
@@ -303,6 +317,7 @@ int main(void)
     test_pcm_to_mono();
     test_resample();
     test_image_fit();
+    test_vm_file_url();
     test_scs_packets();
     test_angles();
     test_motions();
@@ -318,8 +333,8 @@ int main(void)
 # prints the whole message into at most 8 KB and doesn't register past that.
 # On the device (tools/stackchan.py register) the commands were 5284 bytes, the
 # SDK's own 2441 of them, and the rest of the message 416: this budget leaves
-# the SDK room to grow and a firmware on top room for its own.
-REGISTER_BUDGET = 3584
+# the SDK and a firmware on top about 1.2 KB to grow into.
+REGISTER_BUDGET = 4096
 
 REGISTER_HARNESS = r"""
 #include <cstdio>

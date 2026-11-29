@@ -377,11 +377,16 @@ static cJSON *stackchan_help_result(cJSON *params) {
 #define STACKCHAN_SD_READ_MAX 8192
 #define STACKCHAN_SD_LIST_MAX 64
 
-enum { STACKCHAN_SD_LIST, STACKCHAN_SD_READ, STACKCHAN_SD_WRITE, STACKCHAN_SD_DELETE, STACKCHAN_SD_SHOW_IMAGE };
-static const char *const stackchan_sd_names[] = { "sd.list", "sd.read", "sd.write", "sd.delete", "sd.show_image" };
+enum {
+    STACKCHAN_SD_LIST, STACKCHAN_SD_READ, STACKCHAN_SD_WRITE, STACKCHAN_SD_DELETE, STACKCHAN_SD_SHOW_IMAGE,
+    STACKCHAN_SD_FETCH,
+};
+static const char *const stackchan_sd_names[] = {
+    "sd.list", "sd.read", "sd.write", "sd.delete", "sd.show_image", "sd.fetch",
+};
 
 static int stackchan_sd_command(const char *command) {
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < (int)(sizeof(stackchan_sd_names) / sizeof(stackchan_sd_names[0])); i++) {
         if (!strcmp(command, stackchan_sd_names[i])) return i;
     }
     return -1;
@@ -617,6 +622,136 @@ static cJSON *stackchan_sd_show_image_result(cJSON *params) {
     return result;
 }
 
+/* sd.fetch: a file from Muse's VM onto the card, GET /fs/raw/ over this
+ * device's own session in Range requests, as the SDK's display.draw_file
+ * reads one, so its bytes never pass through Muse's words as sd.write's do. */
+#define STACKCHAN_FETCH_MAX (16 * 1024 * 1024)
+#define STACKCHAN_FETCH_RANGE_TIMEOUT_US (20 * 1000000LL)
+
+/* The one range in flight, filled on the session task. A reply to an earlier
+ * range, given up on, carries an older token and is dropped. */
+static struct {
+    std::mutex lock;
+    uint32_t token;
+    uint8_t *buf;
+    size_t cap, len;
+    int status;
+    bool done, complete, too_large;
+} stackchan_fetch;
+
+static void stackchan_fetch_frame(void *ctx, int status, const uint8_t *data, size_t len, bool end) {
+    std::lock_guard<std::mutex> hold(stackchan_fetch.lock);
+    if ((uint32_t)(uintptr_t)ctx != stackchan_fetch.token || stackchan_fetch.done) return;
+    if (status) stackchan_fetch.status = status;
+    bool ok = true;
+    if (len && (stackchan_fetch.status == 200 || stackchan_fetch.status == 206)) {
+        if (len > stackchan_fetch.cap - stackchan_fetch.len) {
+            stackchan_fetch.too_large = true;
+            ok = false;
+        } else {
+            memcpy(stackchan_fetch.buf + stackchan_fetch.len, data, len);
+            stackchan_fetch.len += len;
+        }
+    }
+    stackchan_fetch.complete = end && status >= 0 && ok;
+    stackchan_fetch.done = end || status < 0 || !ok;
+}
+
+/* One range into buf: the HTTP status (or a failure below 0, 0 when it
+ * couldn't be sent or timed out), *len the bytes that came. */
+static int stackchan_fetch_range(const char *url, size_t offset, uint8_t *buf, size_t cap, size_t *len,
+                                 bool *complete) {
+    char range[48];
+    snprintf(range, sizeof(range), "bytes=%u-%u", (unsigned)offset, (unsigned)(offset + cap - 1));
+    const char *headers[] = { "Range", range, nullptr };
+    uint32_t token;
+    {
+        std::lock_guard<std::mutex> hold(stackchan_fetch.lock);
+        token = ++stackchan_fetch.token;
+        stackchan_fetch.buf = buf;
+        stackchan_fetch.cap = cap;
+        stackchan_fetch.len = 0;
+        stackchan_fetch.status = 0;
+        stackchan_fetch.done = stackchan_fetch.complete = stackchan_fetch.too_large = false;
+    }
+    int64_t id = noise_ctrl_req_open("GET", url, headers, true, stackchan_fetch_frame, (void *)(uintptr_t)token);
+    int64_t deadline = esp_timer_get_time() + STACKCHAN_FETCH_RANGE_TIMEOUT_US;
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> hold(stackchan_fetch.lock);
+            if (!id || stackchan_fetch.done) break;
+        }
+        if (esp_timer_get_time() >= deadline) break;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    int status;
+    {
+        std::lock_guard<std::mutex> hold(stackchan_fetch.lock);
+        stackchan_fetch.token++;
+        stackchan_fetch.buf = nullptr;
+        *len = stackchan_fetch.len;
+        *complete = stackchan_fetch.complete;
+        status = stackchan_fetch.too_large ? -1 : stackchan_fetch.done ? stackchan_fetch.status : 0;
+    }
+    if (id && !*complete) noise_ctrl_req_cancel(id);
+    return status;
+}
+
+static cJSON *stackchan_sd_fetch_result(cJSON *params) {
+    const char *vm_path = stackchan_sd_str(params, "vm_path");
+    const char *path = stackchan_sd_str(params, "path");
+    if (!vm_path || !*vm_path) return stackchan_error("vm_path is required: the file's path on your VM");
+    if (!path) return stackchan_error("path is required: where it goes on the card");
+    char *url = stackchan_vm_file_url(vm_path);
+    size_t chunk = noise_ctrl_req_max_body();
+    uint8_t *buf = url ? (uint8_t *)heap_caps_malloc(chunk, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : nullptr;
+    if (!buf) {
+        free(url);
+        return stackchan_error("out of memory for the download");
+    }
+    int64_t t0 = esp_timer_get_time();
+    const char *error = nullptr;
+    size_t total = 0;
+    for (;;) {
+        size_t len = 0;
+        bool complete = false;
+        int status = stackchan_fetch_range(url, total, buf, chunk, &len, &complete);
+        if (status == 416) {   /* the file ended on a range's edge, or is empty */
+            uint32_t size = 0;
+            if (!total) stackchan_sd_write(path, buf, 0, false, true, &size, &error);
+            break;
+        }
+        if (status == 404) error = "no such file on your VM";
+        else if (status == 0) error = "no answer from your VM (is the device connected to Muse?)";
+        else if (status < 0) error = "the connection to your VM dropped";
+        else if ((status != 200 && status != 206) || !complete) error = "your VM refused the file";
+        else if (total + len > STACKCHAN_FETCH_MAX) error = "the file is over 16 MB";
+        if (error) break;
+        uint32_t size = 0;
+        if (len && !stackchan_sd_write(path, buf, len, total > 0, true, &size, &error)) break;
+        total += len;
+        /* 200: the VM sent it whole. A short range is the last. */
+        if (status == 200 || len < chunk) break;
+    }
+    free(buf);
+    free(url);
+    if (error) {
+        if (total) {
+            const char *ignored = nullptr;
+            stackchan_sd_delete(path, &ignored);   /* no half file left behind */
+        }
+        return stackchan_error(error);
+    }
+    int ms = (int)((esp_timer_get_time() - t0) / 1000);
+    cJSON *payload;
+    cJSON *result = stackchan_ok(&payload);
+    cJSON_AddStringToObject(payload, "path", path);
+    cJSON_AddNumberToObject(payload, "bytes", total);
+    cJSON_AddNumberToObject(payload, "seconds", roundf(ms / 100.0f) / 10);
+    ESP_LOGI("stackchan", "sd.fetch: %u bytes in %d ms", (unsigned)total, ms);
+    return result;
+}
+
 typedef struct {
     int command;
     cJSON *params;
@@ -636,7 +771,8 @@ static void stackchan_sd_task(void *arg) {
                       : job.command == STACKCHAN_SD_READ ? stackchan_sd_read_result(job.params)
                       : job.command == STACKCHAN_SD_WRITE ? stackchan_sd_write_result(job.params)
                       : job.command == STACKCHAN_SD_DELETE ? stackchan_sd_delete_result(job.params)
-                                                           : stackchan_sd_show_image_result(job.params);
+                      : job.command == STACKCHAN_SD_SHOW_IMAGE ? stackchan_sd_show_image_result(job.params)
+                                                               : stackchan_sd_fetch_result(job.params);
         stackchan_reply(job.generation, job.request_id, result);
         cJSON_Delete(job.params);
         free(job.request_id);

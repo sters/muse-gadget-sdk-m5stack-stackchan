@@ -166,6 +166,11 @@ stackchan_gesture_t stackchan_touch_update(stackchan_touch_tracker_t *t, const u
  * steps). False when that's more than 8 times smaller, its limit. */
 bool stackchan_image_fit(int src_w, int src_h, int max_w, int max_h, int *w, int *h);
 
+/* "/fs/raw/" and a VM file's path, leading slashes dropped and percent-
+ * encoded but for its slashes, as the SDK's own VM downloads ask for one.
+ * malloc'd; null when out of memory. */
+char *stackchan_vm_file_url(const char *path);
+
 #ifdef __cplusplus
 }
 #endif

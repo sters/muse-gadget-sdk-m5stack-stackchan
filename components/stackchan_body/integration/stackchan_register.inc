@@ -112,4 +112,11 @@ static void stackchan_add_sd_commands(cJSON *commands) {
     cJSON *show_opt = cJSON_CreateObject();
     cJSON_AddItemToObject(show_opt, "duration_s", stackchan_param("number", "default 10; 0 keeps it"));
     add_command(commands, "sd.show_image", "Show a JPEG from the microSD card on the screen.", show_req, show_opt);
+
+    cJSON *fetch_req = cJSON_CreateObject();
+    cJSON_AddItemToObject(fetch_req, "vm_path", string_param("on your VM, e.g. workspace/cat.jpg"));
+    cJSON_AddItemToObject(fetch_req, "path", string_param("on the card"));
+    add_command(commands, "sd.fetch", "Copy a file from your VM onto the microSD card, much faster than sd.write.",
+                fetch_req, nullptr);
+    cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "sd.fetch"), "timeout_ms", 300000);
 }
