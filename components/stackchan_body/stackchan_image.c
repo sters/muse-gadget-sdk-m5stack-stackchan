@@ -29,7 +29,10 @@ bool stackchan_image_decode_jpeg(const uint8_t *data, size_t len, int max_w, int
     }
     bool ok = false;
     if (jpeg_dec_parse_header(dec, &io, &head) != JPEG_ERR_OK || !head.width || !head.height) {
-        *error = "the JPEG didn't parse (a progressive JPEG isn't supported)";
+        /* Progressive, or a colour sampling it lacks (all three components
+         * 1x2, say): what a PC opens, this decoder may not. */
+        *error = "this JPEG's encoding isn't supported (progressive, or an unusual colour sampling): save it "
+                 "again as a plain baseline JPEG, 4:2:0, ideally 320x240";
         goto done;
     }
     out->src_width = head.width;

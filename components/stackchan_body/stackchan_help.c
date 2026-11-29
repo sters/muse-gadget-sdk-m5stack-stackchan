@@ -61,7 +61,8 @@ static const char OVERVIEW[] =
 
 #define SD_SHOW_IMAGE \
     "## sd.show_image\n" \
-    "path (required): a baseline JPEG on the card, up to 2 MB (not progressive, not PNG). duration_s " \
+    "path (required): a baseline JPEG on the card, up to 2 MB (not progressive, not PNG; one with an " \
+    "unusual colour sampling fails too, so re-save a picture as 4:2:0, best at 320x240). duration_s " \
     "(0..3600, default 10; 0 keeps it up). The screen is 320x240: a smaller picture is shown as it is, " \
     "centered on black; a larger one is shrunk to fit, down to 1/8 of its size, so one more than 8 times " \
     "the screen fails. It covers the face until the time is up, a tap, a talk or display.show_animation. " \
