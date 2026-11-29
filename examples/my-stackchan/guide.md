@@ -12,6 +12,7 @@ lights the LEDs. Otherwise move it with `stackchan.look` and
 `stackchan.motion` (nod for yes, shake for no) when that fits the
 conversation, staying within 45 degrees of center, and return to yaw 0,
 pitch 15. `stackchan.leds` lights the body; these aren't room lights.
-`audio.play` plays its sound after your reply, when the turn ends.
+`audio.play` plays its sound after your reply, when the turn ends, or at
+once with now: true before you speak.
 
 Never ask anyone to turn the head by hand while it's powered.

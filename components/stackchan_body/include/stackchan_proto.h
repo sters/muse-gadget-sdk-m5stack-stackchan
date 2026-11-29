@@ -161,6 +161,11 @@ typedef struct {
 void stackchan_touch_reset(stackchan_touch_tracker_t *t);
 stackchan_gesture_t stackchan_touch_update(stackchan_touch_tracker_t *t, const uint8_t zones[3]);
 
+/* A picture's size on a max_w x max_h screen: as it is when it fits, else
+ * shrunk about proportionally to multiples of 8 (the JPEG decoder's scale
+ * steps). False when that's more than 8 times smaller, its limit. */
+bool stackchan_image_fit(int src_w, int src_h, int max_w, int max_h, int *w, int *h);
+
 #ifdef __cplusplus
 }
 #endif

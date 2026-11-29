@@ -11,6 +11,7 @@ static const char OVERVIEW[] =
     "- stackchan.status: head position, body parts, head pats\n"
     "- camera.capture: a photo from the face's camera\n"
     "- sd.list, sd.read, sd.write, sd.delete: files on the microSD card (topic \"sd\" for all four)\n"
+    "- sd.show_image: show a JPEG from the microSD card on the screen\n"
     "- audio.play, audio.stop: play a sound file from the microSD card on the speaker\n";
 
 #define SD_PATHS \
@@ -44,6 +45,15 @@ static const char OVERVIEW[] =
 #define SD_DELETE \
     "## sd.delete\n" \
     "path (required). Deletes a file, or a directory that is empty; not the root.\n"
+
+#define SD_SHOW_IMAGE \
+    "## sd.show_image\n" \
+    "path (required): a baseline JPEG on the card, up to 2 MB (not progressive, not PNG). duration_s " \
+    "(0..3600, default 10; 0 keeps it up). The screen is 320x240: a smaller picture is shown as it is, " \
+    "centered on black; a larger one is shrunk to fit, down to 1/8 of its size, so one more than 8 times " \
+    "the screen fails. It covers the face until the time is up, a tap, a talk or display.show_animation. " \
+    "Returns width and height (the file's), shown_width and shown_height. It doesn't wait for your " \
+    "voice, so it shows as you speak, and audio.play's sound and the head can move with it.\n"
 
 const stackchan_help_t STACKCHAN_HELP[] = {
     { "stackchan.look",
@@ -86,19 +96,22 @@ const stackchan_help_t STACKCHAN_HELP[] = {
       "path (required): a sound file on the microSD card, as the sd.* commands take it, up to 2 MB: WAV, "
       "MP3, Ogg Opus (.opus/.ogg), Ogg Vorbis, FLAC, AAC (ADTS) or M4A, any sample rate, mono or stereo "
       "(mixed down; the speaker is mono 16 kHz). The format comes from the file's contents, not its name.\n"
-      "Muse's voice shares the speaker, so the sound always plays after your reply, when the turn ends, "
-      "at most 60 s of it. It returns at once with queued: true and the format, before anything is heard: "
-      "say it's coming, not that it played. It stops early when the user starts talking. One sound at a "
-      "time; audio.stop ends it. To put a file on the card, use sd.write.\n" },
+      "Muse's voice shares the speaker, so the sound plays after your reply, when the turn ends, at most "
+      "60 s of it. It returns at once with queued: true and the format, before anything is heard: say it's "
+      "coming, not that it played. now: true plays it at once instead and returns when it's over "
+      "(played_s, stopped_early): call it before you say anything, as it fails while your voice is "
+      "playing. It stops early when the user starts talking. One sound at a time; audio.stop ends it. To "
+      "put a file on the card, use sd.write.\n" },
     { "audio.stop",
       "## audio.stop\n"
       "No parameters. Stops what audio.play is playing, or a sound waiting for the turn to end. stopped "
       "says whether there was one.\n" },
-    { "sd", "# microSD card\n" SD_PATHS SD_LIST SD_READ SD_WRITE SD_DELETE },
+    { "sd", "# microSD card\n" SD_PATHS SD_LIST SD_READ SD_WRITE SD_DELETE SD_SHOW_IMAGE },
     { "sd.list", SD_LIST SD_PATHS },
     { "sd.read", SD_READ SD_PATHS },
     { "sd.write", SD_WRITE SD_PATHS },
     { "sd.delete", SD_DELETE SD_PATHS },
+    { "sd.show_image", SD_SHOW_IMAGE SD_PATHS },
 };
 
 const size_t STACKCHAN_HELP_COUNT = sizeof(STACKCHAN_HELP) / sizeof(STACKCHAN_HELP[0]);

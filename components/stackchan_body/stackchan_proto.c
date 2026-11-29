@@ -407,7 +407,7 @@ const char *stackchan_audio_kind_name(stackchan_audio_kind_t kind)
 static int32_t pcm_sample(const uint8_t *p, unsigned bits)
 {
     switch (bits) {
-    case 8: return ((int32_t)p[0] - 128) << 8;
+    case 8: return ((int32_t)p[0] - 128) * 256;
     case 16: return (int16_t)(p[0] | p[1] << 8);
     case 24: return (int32_t)((uint32_t)p[0] << 8 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 24) >> 16;
     default: return (int32_t)((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24) >> 16;
@@ -475,4 +475,35 @@ size_t stackchan_resample(stackchan_resampler_t *r, const int16_t *in, size_t n,
         r->prev = cur;
     }
     return o;
+}
+
+bool stackchan_image_fit(int src_w, int src_h, int max_w, int max_h, int *w, int *h)
+{
+    if (src_w <= 0 || src_h <= 0) {
+        return false;
+    }
+    if (src_w <= max_w && src_h <= max_h) {
+        *w = src_w;
+        *h = src_h;
+        return true;
+    }
+    long long fw, fh;
+    if ((long long)src_w * max_h > (long long)src_h * max_w) {
+        fw = max_w;
+        fh = (long long)src_h * max_w / src_w;
+    } else {
+        fh = max_h;
+        fw = (long long)src_w * max_h / src_h;
+    }
+    /* The nearest multiple of 8: rounding down could pass the 1/8 limit. */
+    fw = (fw + 4) / 8 * 8;
+    fh = (fh + 4) / 8 * 8;
+    if (fw > max_w) fw -= 8;
+    if (fh > max_h) fh -= 8;
+    if (fw < 8 || fh < 8 || src_w > 8 * fw || src_h > 8 * fh) {
+        return false;
+    }
+    *w = (int)fw;
+    *h = (int)fh;
+    return true;
 }

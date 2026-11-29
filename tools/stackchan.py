@@ -6,6 +6,7 @@
   python tools/stackchan.py audio.play path=test.opus
   python tools/stackchan.py camera.capture --out photo.jpg
   python tools/stackchan.py stackchan.leds --json '{"red": 0, "green": 80, "blue": 160}'
+  python tools/stackchan.py --put cat.jpg pictures/cat.jpg
   python tools/stackchan.py --monitor          # just the device's log
 
 Prints the result's JSON and exits 0 when it's ok. key=value params are
@@ -79,6 +80,25 @@ def run(port, command, params, timeout, show_log):
     sys.exit(f"no answer in {timeout:g} s (is the firmware built with STACKCHAN_CONSOLE?)")
 
 
+# A console line is at most 1 KB: 540 bytes are 720 in base64, with room for the rest.
+PUT_PIECE = 540
+
+
+def put(port, local, card_path, timeout):
+    with open(local, "rb") as f:
+        data = f.read()
+    start = time.time()
+    for off in range(0, max(len(data), 1), PUT_PIECE):
+        params = {"path": card_path, "data_base64": base64.b64encode(data[off:off + PUT_PIECE]).decode(),
+                  "append": off > 0}
+        result = run(port, "sd.write", params, timeout, False)
+        if not result.get("ok"):
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            sys.exit(1)
+        sys.stderr.write(f"\r{min(off + PUT_PIECE, len(data))}/{len(data)} bytes")
+    sys.stderr.write(f"\rwrote {len(data)} bytes to {card_path} in {time.time() - start:.1f} s\n")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", nargs="?", help="a command such as audio.play, or mem")
@@ -89,11 +109,15 @@ def main():
     ap.add_argument("--out", help="camera.capture: save the JPEG here")
     ap.add_argument("--log", action="store_true", help="show the device's log while waiting")
     ap.add_argument("--monitor", action="store_true", help="only show the device's log")
+    ap.add_argument("--put", nargs=2, metavar=("LOCAL", "CARD_PATH"), help="copy a file onto the microSD card")
     args = ap.parse_args()
 
     port = open_port(args.port)
     if args.monitor:
         monitor(port)
+        return
+    if args.put:
+        put(port, *args.put, args.timeout)
         return
     if not args.command:
         ap.error("a command is required")

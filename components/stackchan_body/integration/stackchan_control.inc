@@ -25,6 +25,10 @@ static void stackchan_reply(noise_ctrl_session_generation_t generation, const ch
     queue_result(generation, request_id, result);
 }
 
+/* The camera's stream and the JPEG decoder each take about 15 KB of internal
+ * RAM, which the Muse UI leaves barely enough of for one: never both at once. */
+static std::mutex stackchan_internal_ram;
+
 /* The console can use the body before Muse has ever connected, so two tasks
  * may be first. */
 static void stackchan_body_start_once(void) {
@@ -88,8 +92,12 @@ static void stackchan_register_commands(cJSON *commands) {
 
     cJSON *play_req = cJSON_CreateObject();
     cJSON_AddItemToObject(play_req, "path", string_param("A sound file on the microSD card"));
+    cJSON *play_opt = cJSON_CreateObject();
+    cJSON_AddItemToObject(play_opt, "now", stackchan_param("boolean", "play before you speak"));
     add_command(commands, "audio.play", "Play a sound file (WAV, MP3, Ogg Opus/Vorbis, FLAC, AAC) on the speaker.",
-                play_req, nullptr);
+                play_req, play_opt);
+    /* now waits for the sound: up to 60 s, after the file loads. */
+    cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "audio.play"), "timeout_ms", 90000);
     add_command(commands, "audio.stop", "Stop the sound audio.play is playing.", nullptr, nullptr);
 }
 
@@ -115,7 +123,11 @@ static void stackchan_camera_run(stackchan_camera_job_t *job) {
     uint8_t *jpeg = nullptr;
     size_t len = 0;
     const char *error = nullptr;
-    bool ok = stackchan_camera_capture(&jpeg, &len, &error);
+    bool ok;
+    {
+        std::lock_guard<std::mutex> hold(stackchan_internal_ram);
+        ok = stackchan_camera_capture(&jpeg, &len, &error);
+    }
     if (ok) stackchan_audio_shutter();
     if (ok && !job->console && !stackchan_camera_output_ok()) {
         ok = false;
@@ -393,11 +405,11 @@ static cJSON *stackchan_help_result(cJSON *params) {
 /* An inbound frame holds about 12 KB, so a write's data stays near this. */
 #define STACKCHAN_SD_WRITE_HINT "8 KB"
 
-enum { STACKCHAN_SD_LIST, STACKCHAN_SD_READ, STACKCHAN_SD_WRITE, STACKCHAN_SD_DELETE };
-static const char *const stackchan_sd_names[] = { "sd.list", "sd.read", "sd.write", "sd.delete" };
+enum { STACKCHAN_SD_LIST, STACKCHAN_SD_READ, STACKCHAN_SD_WRITE, STACKCHAN_SD_DELETE, STACKCHAN_SD_SHOW_IMAGE };
+static const char *const stackchan_sd_names[] = { "sd.list", "sd.read", "sd.write", "sd.delete", "sd.show_image" };
 
 static int stackchan_sd_command(const char *command) {
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         if (!strcmp(command, stackchan_sd_names[i])) return i;
     }
     return -1;
@@ -430,6 +442,12 @@ static void stackchan_register_sd_commands(cJSON *commands) {
     cJSON_AddItemToObject(delete_req, "path", string_param(nullptr));
     add_command(commands, "sd.delete", "Delete a file or empty directory on the microSD card.", delete_req,
                 nullptr);
+
+    cJSON *show_req = cJSON_CreateObject();
+    cJSON_AddItemToObject(show_req, "path", string_param(nullptr));
+    cJSON *show_opt = cJSON_CreateObject();
+    cJSON_AddItemToObject(show_opt, "duration_s", stackchan_param("number", "default 10; 0 keeps it"));
+    add_command(commands, "sd.show_image", "Show a JPEG from the microSD card on the screen.", show_req, show_opt);
 }
 
 static const char *stackchan_sd_str(cJSON *params, const char *name) {
@@ -583,6 +601,84 @@ static cJSON *stackchan_sd_delete_result(cJSON *params) {
     return result;
 }
 
+#define STACKCHAN_SD_LOAD_MAX (2 * 1024 * 1024)
+#define STACKCHAN_SD_LOAD_PIECE (64 * 1024)
+#define STACKCHAN_IMAGE_SHOW_DEFAULT_S 10
+
+/* A whole file into PSRAM: the card shares the LCD's bus, so a sound or a
+ * picture is read once instead of held open while it's used. */
+static uint8_t *stackchan_sd_load(const char *path, size_t *len, const char **error) {
+    uint8_t head[16];
+    size_t got = 0;
+    uint32_t size = 0;
+    if (!stackchan_sd_read(path, 0, head, sizeof(head), &got, &size, error)) return nullptr;
+    if (size > STACKCHAN_SD_LOAD_MAX) {
+        *error = "the file is over 2 MB";
+        return nullptr;
+    }
+    if (!size) {
+        *error = "the file is empty";
+        return nullptr;
+    }
+    uint8_t *data = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!data) {
+        *error = "out of memory for the file";
+        return nullptr;
+    }
+    uint32_t off = 0;
+    while (off < size) {
+        size_t want = size - off < STACKCHAN_SD_LOAD_PIECE ? size - off : STACKCHAN_SD_LOAD_PIECE;
+        uint32_t now = 0;
+        if (!stackchan_sd_read(path, off, data + off, want, &got, &now, error)) {
+            free(data);
+            return nullptr;
+        }
+        if (!got) break;   /* it shrank meanwhile */
+        off += got;
+    }
+    *len = off;
+    return data;
+}
+
+static cJSON *stackchan_sd_show_image_result(cJSON *params) {
+    const char *path = stackchan_sd_str(params, "path");
+    if (!path) return stackchan_error("path is required");
+    bool has_duration = false;
+    double duration = STACKCHAN_IMAGE_SHOW_DEFAULT_S;
+    if (!stackchan_number(params, "duration_s", 0, 3600, &has_duration, &duration)) {
+        return stackchan_error("duration_s is 0..3600 (0 keeps it up)");
+    }
+    int screen_w = 0, screen_h = 0;
+    if (!muse_ui_image_size(&screen_w, &screen_h)) return stackchan_error("the screen isn't ready");
+    const char *error = nullptr;
+    size_t len = 0;
+    uint8_t *data = stackchan_sd_load(path, &len, &error);
+    if (!data) return stackchan_error(error);
+    stackchan_image_t img;
+    bool ok;
+    {
+        std::lock_guard<std::mutex> hold(stackchan_internal_ram);
+        ok = stackchan_image_decode_jpeg(data, len, screen_w, screen_h, &img, &error);
+    }
+    free(data);
+    if (!ok) return stackchan_error(error);
+    ok = muse_ui_image_draw((screen_w - img.width) / 2, (screen_h - img.height) / 2, img.width, img.height,
+                            img.pixels);
+    free(img.pixels);
+    if (!ok) return stackchan_error("the screen didn't take the picture");
+    muse_ui_image_done();
+    muse_ui_image_hide_after((int)(duration * 1000));
+    cJSON *payload;
+    cJSON *result = stackchan_ok(&payload);
+    cJSON_AddStringToObject(payload, "path", path);
+    cJSON_AddNumberToObject(payload, "width", img.src_width);
+    cJSON_AddNumberToObject(payload, "height", img.src_height);
+    cJSON_AddNumberToObject(payload, "shown_width", img.width);
+    cJSON_AddNumberToObject(payload, "shown_height", img.height);
+    cJSON_AddNumberToObject(payload, "duration_s", duration);
+    return result;
+}
+
 typedef struct {
     int command;
     cJSON *params;
@@ -601,7 +697,8 @@ static void stackchan_sd_task(void *arg) {
         cJSON *result = job.command == STACKCHAN_SD_LIST ? stackchan_sd_list_result(job.params)
                       : job.command == STACKCHAN_SD_READ ? stackchan_sd_read_result(job.params)
                       : job.command == STACKCHAN_SD_WRITE ? stackchan_sd_write_result(job.params)
-                                                          : stackchan_sd_delete_result(job.params);
+                      : job.command == STACKCHAN_SD_DELETE ? stackchan_sd_delete_result(job.params)
+                                                           : stackchan_sd_show_image_result(job.params);
         stackchan_reply(job.generation, job.request_id, result);
         cJSON_Delete(job.params);
         free(job.request_id);
@@ -614,7 +711,7 @@ static bool stackchan_sd_start(const char *command, cJSON *params, noise_ctrl_se
     /* PSRAM stack, as the camera's: internal RAM is what the camera runs short of. */
     std::call_once(once, [] {
         QueueHandle_t q = xQueueCreate(4, sizeof(stackchan_sd_job_t));
-        if (q && xTaskCreatePinnedToCoreWithCaps(stackchan_sd_task, "stackchan_sd", 6144, nullptr, 4, nullptr,
+        if (q && xTaskCreatePinnedToCoreWithCaps(stackchan_sd_task, "stackchan_sd", 8192, nullptr, 4, nullptr,
                                                  tskNO_AFFINITY, MALLOC_CAP_SPIRAM) == pdPASS) {
             stackchan_sd_queue = q;
         } else if (q) {
@@ -642,12 +739,10 @@ static bool stackchan_sd_start(const char *command, cJSON *params, noise_ctrl_se
  * speaker alone: not while Muse speaks (between a turn's messages it keeps
  * writing silence), not while the user talks, never in a live call. So
  * audio.play answers at once and the sound waits for the turn to end: it
- * always comes after Muse's voice, whenever in the turn Muse asked. */
+ * always comes after Muse's voice, whenever in the turn Muse asked. With
+ * now, it plays at once if the speaker is free and answers when it's over,
+ * which also holds Muse's next words back until then. */
 
-/* Read whole into PSRAM first: the card shares the LCD's bus, and holding it
- * for the playback would freeze the screen. */
-#define STACKCHAN_AUDIO_FILE_MAX (2 * 1024 * 1024)
-#define STACKCHAN_AUDIO_LOAD_PIECE (64 * 1024)
 #define STACKCHAN_AUDIO_PLAY_MAX_S 60
 #define STACKCHAN_AUDIO_WAIT_MAX_S 120
 #define STACKCHAN_AUDIO_IDLE_TICKS 5   /* x 100 ms */
@@ -659,6 +754,7 @@ typedef struct {
     char *path;              /* null: the shutter sound */
     noise_ctrl_session_generation_t generation;
     char *request_id;        /* null: nobody to answer */
+    bool now;
 } stackchan_audio_job_t;
 
 static QueueHandle_t stackchan_audio_queue;
@@ -698,39 +794,6 @@ static bool stackchan_audio_play(const uint8_t *data, size_t len, stackchan_audi
     return ok;
 }
 
-static uint8_t *stackchan_audio_load(const char *path, size_t *len, const char **error) {
-    uint8_t head[16];
-    size_t got = 0;
-    uint32_t size = 0;
-    if (!stackchan_sd_read(path, 0, head, sizeof(head), &got, &size, error)) return nullptr;
-    if (size > STACKCHAN_AUDIO_FILE_MAX) {
-        *error = "the file is over 2 MB";
-        return nullptr;
-    }
-    if (!size) {
-        *error = "the file is empty";
-        return nullptr;
-    }
-    uint8_t *data = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!data) {
-        *error = "out of memory for the file";
-        return nullptr;
-    }
-    uint32_t off = 0;
-    while (off < size) {
-        size_t want = size - off < STACKCHAN_AUDIO_LOAD_PIECE ? size - off : STACKCHAN_AUDIO_LOAD_PIECE;
-        uint32_t now = 0;
-        if (!stackchan_sd_read(path, off, data + off, want, &got, &now, error)) {
-            free(data);
-            return nullptr;
-        }
-        if (!got) break;   /* it shrank meanwhile */
-        off += got;
-    }
-    *len = off;
-    return data;
-}
-
 static void stackchan_audio_run(stackchan_audio_job_t *job) {
     stackchan_audio_info_t info = {};
     const char *error = nullptr;
@@ -742,7 +805,7 @@ static void stackchan_audio_run(stackchan_audio_job_t *job) {
         return;
     }
     size_t len = 0;
-    uint8_t *data = stackchan_audio_load(job->path, &len, &error);
+    uint8_t *data = stackchan_sd_load(job->path, &len, &error);
     if (!data) {
         stackchan_reply(job->generation, job->request_id, stackchan_error(error));
         return;
@@ -757,6 +820,25 @@ static void stackchan_audio_run(stackchan_audio_job_t *job) {
         return;
     }
     cJSON *payload;
+    if (job->now) {
+        if (!stackchan_speaker_free()) {
+            stackchan_reply(job->generation, job->request_id,
+                            stackchan_error("the speaker is in use (you're speaking, or the user is); "
+                                            "without now it plays after your reply"));
+        } else {
+            bool ok = stackchan_audio_play(data, len, &info, &error);
+            cJSON *result = ok ? stackchan_ok(&payload) : stackchan_error(error ? error : "playback failed");
+            if (ok) {
+                cJSON_AddStringToObject(payload, "path", job->path);
+                cJSON_AddStringToObject(payload, "format", info.format);
+                cJSON_AddNumberToObject(payload, "played_s", roundf(info.frames_out * 10.0f / MUSE_AUDIO_RATE) / 10);
+                cJSON_AddBoolToObject(payload, "stopped_early", info.stopped);
+            }
+            stackchan_reply(job->generation, job->request_id, result);
+        }
+        free(data);
+        return;
+    }
     cJSON *result = stackchan_ok(&payload);
     cJSON_AddStringToObject(payload, "path", job->path);
     cJSON_AddStringToObject(payload, "format", stackchan_audio_kind_name(kind));
@@ -791,7 +873,7 @@ static void stackchan_audio_task(void *arg) {
 
 /* False: a sound is already playing or waiting (or no memory). */
 static bool stackchan_audio_enqueue(const char *path, noise_ctrl_session_generation_t generation,
-                                    const char *request_id) {
+                                    const char *request_id, bool now) {
     bool idle = false;
     if (!stackchan_audio_busy.compare_exchange_strong(idle, true)) return false;
     if (!stackchan_audio_queue) {
@@ -810,6 +892,7 @@ static bool stackchan_audio_enqueue(const char *path, noise_ctrl_session_generat
     job.path = path ? strdup(path) : nullptr;
     job.generation = generation;
     job.request_id = request_id ? strdup(request_id) : nullptr;
+    job.now = now;
     stackchan_audio_stop.store(false);
     if ((path && !job.path) || (request_id && !job.request_id) ||
         xQueueSend(stackchan_audio_queue, &job, 0) != pdTRUE) {
@@ -822,7 +905,7 @@ static bool stackchan_audio_enqueue(const char *path, noise_ctrl_session_generat
 }
 
 static void stackchan_audio_shutter(void) {
-    stackchan_audio_enqueue(nullptr, 0, nullptr);
+    stackchan_audio_enqueue(nullptr, 0, nullptr, true);
 }
 
 static bool stackchan_invoke(const char *command, cJSON *params, noise_ctrl_session_generation_t generation,
@@ -840,7 +923,8 @@ static bool stackchan_invoke(const char *command, cJSON *params, noise_ctrl_sess
     else if (!strcmp(command, "audio.play")) {
         const char *path = stackchan_sd_str(params, "path");
         if (!path) result = stackchan_error("path is required");
-        else if (stackchan_audio_enqueue(path, generation, request_id)) return true;
+        else if (stackchan_audio_enqueue(path, generation, request_id,
+                                         cJSON_IsTrue(cJSON_GetObjectItem(params, "now")))) return true;
         else result = stackchan_error("a sound is already playing or waiting; audio.stop ends it");
     }
     else if (!strcmp(command, "audio.stop")) {

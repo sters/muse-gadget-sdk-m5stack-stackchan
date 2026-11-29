@@ -19,9 +19,10 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "mbedtls/base64.h"
-/* These two have no extern "C" of their own. */
+/* These have no extern "C" of their own. */
 extern "C" {
 #include "muse_audio.h"
+#include "muse_ui.h"
 #include "muse_voice.h"
 }
 #include "muse_state.h"
@@ -29,6 +30,7 @@ extern "C" {
 #include "stackchan_body.h"
 #include "stackchan_camera.h"
 #include "stackchan_help.h"
+#include "stackchan_image.h"
 #include "stackchan_sd.h"
 #if CONFIG_MUSE_GADGET_BLE_SESSION
 #include "mg_ble.h"

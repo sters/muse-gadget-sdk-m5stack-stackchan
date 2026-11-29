@@ -23,7 +23,8 @@ itself is unmodified (`esp32/docs/product-integration.md` in the SDK):
 | `stackchan.status` | Head position, the motion playing, which parts answered, head pats and strokes |
 | `camera.capture` | A 320x240 JPEG from the CoreS3's camera (GC0308), the same command and result as the SDK's camera boards, with a shutter sound. About 2 s |
 | `sd.list`, `sd.read`, `sd.write`, `sd.delete` | Files on the microSD card, in chunks of up to 8 KB |
-| `audio.play`, `audio.stop` | Play a sound file from the microSD card after Muse's reply (WAV, MP3, Ogg Opus/Vorbis, FLAC, AAC, M4A; up to 2 MB, 60 s) |
+| `sd.show_image` | Show a JPEG from the microSD card on the screen, shrunk to fit 320x240, for a while |
+| `audio.play`, `audio.stop` | Play a sound file from the microSD card after Muse's reply, or at once with `now` (WAV, MP3, Ogg Opus/Vorbis, FLAC, AAC, M4A; up to 2 MB, 60 s) |
 | `stackchan.help` | The details of each command above, so their registered descriptions stay short |
 
 Patting the head is handled on the device: a small wiggle and a pink glow.
@@ -35,13 +36,22 @@ Not supported yet: IR and NFC.
 [esp_audio_codec](https://components.espressif.com/components/espressif/esp_audio_codec)
 (MP3 with the SDK's minimp3) and resamples to the speaker's 16 kHz mono. The
 SDK has no way to mix other sound into Muse's voice, and no way to keep the
-voice from playing, so a sound always plays after Muse's voice, when the turn
-ends; `audio.play` answers at once, before it's heard. Turning the speaker
-off in Settings mutes both.
+voice from playing, so a sound plays after Muse's voice, when the turn ends;
+`audio.play` answers at once, before it's heard. With `now: true` it plays at
+once instead, and answers when it's over, if Muse hasn't started speaking.
+Turning the speaker off in Settings mutes both.
+
+`sd.show_image` draws through the SDK's own image layer (`muse_ui_image_*`,
+what `display.draw_url` uses), with esp_new_jpeg's decoder: baseline JPEG
+only. It doesn't wait for Muse's voice, so a picture, a sound with `now` and
+the head can all go at once.
 
 The camera's DMA buffer comes from internal RAM, of which the Muse UI leaves
 little, so `sdkconfig.stackchan` shrinks it to 12 KB
-(`CONFIG_CAM_CTRL_DVP_DMA_BUFFER_SIZE`). A build directory configured before a
+(`CONFIG_CAM_CTRL_DVP_DMA_BUFFER_SIZE`). Measured with `tools/stackchan.py`
+and Muse connected, about 24 KB of internal RAM is free; the camera's stream
+takes about 16 KB of it and the JPEG decoder about 15 KB, so the two never
+run at once, and this layer's tasks keep their stacks in PSRAM. A build directory configured before a
 change to the layer's settings keeps its old `sdkconfig`: delete
 `build/sdkconfig` (it holds your SDK token, so set that again) and rebuild.
 
@@ -147,6 +157,7 @@ python tools/stackchan.py mem
 python tools/stackchan.py stackchan.look yaw=30 pitch=20
 python tools/stackchan.py audio.play path=test.opus
 python tools/stackchan.py camera.capture --out photo.jpg
+python tools/stackchan.py --put cat.jpg pictures/cat.jpg
 python tools/stackchan.py --monitor          # only the device's log
 ```
 
@@ -154,7 +165,8 @@ The port is COM3 unless `--port` or `STACKCHAN_PORT` says otherwise. Only one
 program can have it open, so close a monitor (`build.ps1 -Monitor`) first;
 `--log` shows the log while a command runs. The body starts with the first
 command if Muse hasn't connected yet. A line is at most 1 KB, so `sd.write`
-takes small pieces here.
+takes small pieces here; `--put` copies a whole file that way, at about
+13 KB/s.
 
 It goes through the SDK's USB console: `>sc <id> <command> [params as JSON]`,
 answered with `@sc <id> <result JSON>`. The SDK keeps its one console hook to

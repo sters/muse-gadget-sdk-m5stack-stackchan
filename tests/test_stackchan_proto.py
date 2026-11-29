@@ -268,6 +268,20 @@ static void test_resample(void)
     assert(n == 6 && out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 50 && out[4] == 100 && out[5] == 150);
 }
 
+static void test_image_fit(void)
+{
+    int w = 0, h = 0;
+    assert(stackchan_image_fit(320, 240, 320, 240, &w, &h) && w == 320 && h == 240);
+    assert(stackchan_image_fit(101, 77, 320, 240, &w, &h) && w == 101 && h == 77);
+    assert(stackchan_image_fit(640, 480, 320, 240, &w, &h) && w == 320 && h == 240);
+    assert(stackchan_image_fit(1920, 1080, 320, 240, &w, &h) && w == 320 && h == 184);
+    assert(stackchan_image_fit(1080, 1920, 320, 240, &w, &h) && w == 136 && h == 240);
+    assert(stackchan_image_fit(2560, 1920, 320, 240, &w, &h) && w == 320 && h == 240);
+    assert(!stackchan_image_fit(4000, 3000, 320, 240, &w, &h));
+    assert(!stackchan_image_fit(5000, 100, 320, 240, &w, &h));
+    assert(!stackchan_image_fit(0, 10, 320, 240, &w, &h));
+}
+
 static void test_help(void)
 {
     assert(stackchan_help(NULL) && strstr(stackchan_help(NULL), "stackchan.help"));
@@ -288,6 +302,7 @@ int main(void)
     test_audio_kind();
     test_pcm_to_mono();
     test_resample();
+    test_image_fit();
     test_scs_packets();
     test_angles();
     test_motions();
