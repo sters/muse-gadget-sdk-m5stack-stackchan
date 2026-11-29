@@ -28,7 +28,7 @@ static bool my_invoke(const char *command, cJSON *params, noise_ctrl_session_gen
         return true;
     }
     if (!strcmp(command, "my.greet")) {
-        queue_result(generation, request_id, my_greet());
+        stackchan_reply(generation, request_id, my_greet());
         return true;
     }
     return false;

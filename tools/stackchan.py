@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Run a StackChan command over the USB cable, without Muse.
+
+  python tools/stackchan.py mem
+  python tools/stackchan.py stackchan.look yaw=30 pitch=20
+  python tools/stackchan.py audio.play path=test.opus
+  python tools/stackchan.py camera.capture --out photo.jpg
+  python tools/stackchan.py stackchan.leds --json '{"red": 0, "green": 80, "blue": 160}'
+  python tools/stackchan.py --monitor          # just the device's log
+
+Prints the result's JSON and exits 0 when it's ok. key=value params are
+JSON when they parse as JSON (numbers, true, false), strings otherwise.
+The port is COM3 unless --port or STACKCHAN_PORT says otherwise; only one
+program can have it open, so close a serial monitor first. Needs pyserial,
+which esptool brings.
+"""
+
+import argparse
+import base64
+import json
+import os
+import sys
+import time
+
+try:
+    import serial
+except ImportError:
+    sys.exit("needs pyserial: python -m pip install pyserial")
+
+
+def open_port(name):
+    port = serial.Serial()
+    port.port = name
+    port.baudrate = 115200
+    port.timeout = 0.2
+    # Raised DTR/RTS reset an ESP32-S3 on its USB port.
+    port.dtr = False
+    port.rts = False
+    port.open()
+    return port
+
+
+def parse_params(pairs, raw):
+    params = json.loads(raw) if raw else {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep:
+            sys.exit(f"params are key=value: {pair}")
+        try:
+            params[key] = json.loads(value)
+        except ValueError:
+            params[key] = value
+    return params
+
+
+def monitor(port):
+    try:
+        while True:
+            line = port.readline()
+            if line:
+                sys.stdout.write(line.decode("utf-8", "replace"))
+                sys.stdout.flush()
+    except KeyboardInterrupt:
+        pass
+
+
+def run(port, command, params, timeout, show_log):
+    request = f"r{int(time.time() * 1000) % 100000000}"
+    port.reset_input_buffer()
+    port.write(f">sc {request} {command} {json.dumps(params, separators=(',', ':'))}\n".encode())
+    prefix = f"@sc {request} ".encode()
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        line = port.readline()
+        if line.startswith(prefix):
+            return json.loads(line[len(prefix):])
+        if line and show_log:
+            sys.stderr.write(line.decode("utf-8", "replace"))
+    sys.exit(f"no answer in {timeout:g} s (is the firmware built with STACKCHAN_CONSOLE?)")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", nargs="?", help="a command such as audio.play, or mem")
+    ap.add_argument("params", nargs="*", help="key=value")
+    ap.add_argument("--json", help="the params as one JSON object")
+    ap.add_argument("--port", default=os.environ.get("STACKCHAN_PORT", "COM3"))
+    ap.add_argument("--timeout", type=float, default=30, help="seconds to wait for the answer")
+    ap.add_argument("--out", help="camera.capture: save the JPEG here")
+    ap.add_argument("--log", action="store_true", help="show the device's log while waiting")
+    ap.add_argument("--monitor", action="store_true", help="only show the device's log")
+    args = ap.parse_args()
+
+    port = open_port(args.port)
+    if args.monitor:
+        monitor(port)
+        return
+    if not args.command:
+        ap.error("a command is required")
+    result = run(port, args.command, parse_params(args.params, args.json), args.timeout, args.log)
+
+    payload = result.get("payload") or {}
+    if args.out and "data_base64" in payload:
+        with open(args.out, "wb") as f:
+            f.write(base64.b64decode(payload["data_base64"]))
+        payload["data_base64"] = f"(saved to {args.out})"
+    elif "data_base64" in payload and len(payload["data_base64"]) > 200:
+        payload["data_base64"] = f"({len(payload['data_base64'])} base64 characters; --out saves them)"
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    sys.exit(0 if result.get("ok") else 1)
+
+
+if __name__ == "__main__":
+    main()

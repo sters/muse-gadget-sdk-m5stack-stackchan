@@ -5,6 +5,7 @@ Windows, where the board's COM port is.
 
 .EXAMPLE
 scripts\wsl\build.ps1                         # build the plain firmware and flash it to COM3
+scripts\wsl\build.ps1 -Monitor                # then show the device's log (tools/stackchan.py)
 scripts\wsl\build.ps1 -NoFlash                # build only
 scripts\wsl\build.ps1 -Project examples/my-stackchan -Port COM5
 scripts\wsl\build.ps1 -Menuconfig             # e.g. to set CONFIG_GADGET_SDK_TOKEN
@@ -22,7 +23,8 @@ param(
     [string]$Port = "COM3",
     [string]$Distro = "Ubuntu",
     [switch]$NoFlash,
-    [switch]$Menuconfig
+    [switch]$Menuconfig,
+    [switch]$Monitor
 )
 $ErrorActionPreference = "Stop"
 
@@ -50,3 +52,7 @@ try {
     python -m esptool --chip esp32s3 --port $Port -b 460800 --before default-reset --after hard-reset write-flash "@flash_args"
     if ($LASTEXITCODE -ne 0) { throw "flash failed" }
 } finally { Pop-Location }
+
+if ($Monitor) {
+    python (Join-Path $PSScriptRoot "..\..\tools\stackchan.py") --monitor --port $Port
+}

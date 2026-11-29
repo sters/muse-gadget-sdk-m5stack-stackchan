@@ -55,6 +55,7 @@ change to the layer's settings keeps its old `sdkconfig`: delete
 | `components/stackchan_body/` | the body driver, its wire formats, and the commands (`integration/`) |
 | `examples/my-stackchan/` | a firmware of your own on this layer |
 | `scripts/wsl/` | set up ESP-IDF in WSL, build there, flash from Windows |
+| `tools/stackchan.py` | run the commands over the USB cable, without Muse |
 | `tests/` | host tests |
 
 ## Build
@@ -96,6 +97,7 @@ on WSL's own disk; flashing goes through Windows, where the COM port is.
    ```powershell
    scripts\wsl\build.ps1 -Menuconfig                 # once: set CONFIG_GADGET_SDK_TOKEN
    scripts\wsl\build.ps1                             # build and flash to COM3
+   scripts\wsl\build.ps1 -Monitor                    # build, flash, then show the log
    scripts\wsl\build.ps1 -NoFlash                    # build only
    scripts\wsl\build.ps1 -Project examples/my-stackchan -Port COM5
    ```
@@ -133,6 +135,34 @@ the device connects to Muse.
 - To build on an SDK checkout of your own (a fork, local changes), pass
   `-DGADGET_SDK_DIR=/path/to/muse-gadget-sdk/esp32`: nothing is fetched.
 
+## Commands from your computer, without Muse
+
+With the device on the USB cable, `tools/stackchan.py` runs any of the
+commands above as if Muse had asked, Muse connected or not, and prints the
+result. `mem` shows the heap: internal RAM free, its largest block, the least
+it has had since boot, DMA-capable RAM and PSRAM.
+
+```powershell
+python tools/stackchan.py mem
+python tools/stackchan.py stackchan.look yaw=30 pitch=20
+python tools/stackchan.py audio.play path=test.opus
+python tools/stackchan.py camera.capture --out photo.jpg
+python tools/stackchan.py --monitor          # only the device's log
+```
+
+The port is COM3 unless `--port` or `STACKCHAN_PORT` says otherwise. Only one
+program can have it open, so close a monitor (`build.ps1 -Monitor`) first;
+`--log` shows the log while a command runs. The body starts with the first
+command if Muse hasn't connected yet. A line is at most 1 KB, so `sd.write`
+takes small pieces here.
+
+It goes through the SDK's USB console: `>sc <id> <command> [params as JSON]`,
+answered with `@sc <id> <result JSON>`. The SDK keeps its one console hook to
+itself, so the link wraps the setter (`-Wl,--wrap=muse_input_set_console_hook`)
+to put this layer's hook in front of the SDK's. Should the SDK rename that
+function, the link fails on `__real_muse_input_set_console_hook`; build with
+`-DSTACKCHAN_CONSOLE=OFF` until this layer catches up.
+
 ## Your own firmware on this layer
 
 The layering is `your firmware > this layer > the SDK`. Each level stacks:
@@ -140,6 +170,8 @@ The layering is `your firmware > this layer > the SDK`. Each level stacks:
 - **Settings:** `STACKCHAN_OVERLAYS` load after this layer's, so they win.
 - **Commands:** the SDK has one product hook. Your control component takes it
   and chains to this layer's first, so `stackchan.*` stay and yours are added.
+  Answer with `stackchan_reply()` rather than `queue_result()`, so your
+  commands work from `tools/stackchan.py` too.
 - **Driver:** your code calls `stackchan_body.h` (`stackchan_body_look()`,
   `_motion()`, `_leds()`, `_status()`).
 - **Guide:** one file per firmware; start from this layer's.
@@ -175,3 +207,10 @@ MIT, see [`LICENSE`](LICENSE). Parts follow M5Stack's StackChan firmware
 (MIT), as [`NOTICE`](NOTICE) says. The SDK fetched into `.muse-sdk/` is Apache-2.0 under its
 own terms, and pairing a gadget needs an SDK token and the
 [Gadget SDK Terms](https://gadgets.muse.ai/sdk-terms).
+
+`esp_audio_codec`, which the component manager fetches for `audio.play`, is
+under the Espressif Modified MIT License: it may be used only with Espressif
+chips, as here. Its prebuilt decoders include third-party code (libopus,
+libogg, Vorbis, FLAC) under BSD-style licenses; a firmware image you
+distribute should carry their notices, listed in
+[ESP-ADF's copyrights](https://docs.espressif.com/projects/esp-adf/en/latest/COPYRIGHT.html).

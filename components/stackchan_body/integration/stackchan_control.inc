@@ -6,6 +6,32 @@
 
 static void stackchan_register_sd_commands(cJSON *commands);
 
+/* A request from the USB console (the end of this file) has generation 0,
+ * which the SDK's queue_result drops: its answer goes back on the console. */
+#define STACKCHAN_CONSOLE_ID "console:"
+
+static bool stackchan_from_console(noise_ctrl_session_generation_t generation, const char *request_id) {
+    return !generation && request_id && !strncmp(request_id, STACKCHAN_CONSOLE_ID, strlen(STACKCHAN_CONSOLE_ID));
+}
+
+static void stackchan_console_print(const char *id, cJSON *result);
+
+/* Every answer goes through here, a firmware's own commands' too. */
+static void stackchan_reply(noise_ctrl_session_generation_t generation, const char *request_id, cJSON *result) {
+    if (stackchan_from_console(generation, request_id)) {
+        stackchan_console_print(request_id + strlen(STACKCHAN_CONSOLE_ID), result);
+        return;
+    }
+    queue_result(generation, request_id, result);
+}
+
+/* The console can use the body before Muse has ever connected, so two tasks
+ * may be first. */
+static void stackchan_body_start_once(void) {
+    static std::once_flag once;
+    std::call_once(once, stackchan_body_start);
+}
+
 /* description may be null: link.register is sent on every connect within
  * 8 KB, so the details live in stackchan.help and descriptions stay short. */
 static cJSON *stackchan_param(const char *type, const char *description) {
@@ -18,7 +44,7 @@ static cJSON *stackchan_param(const char *type, const char *description) {
 static void stackchan_register_commands(cJSON *commands) {
     /* Registration is the first thing a session does, so the body comes up
      * with the first connection. */
-    stackchan_body_start();
+    stackchan_body_start_once();
 
     cJSON *help = cJSON_CreateObject();
     cJSON_AddItemToObject(help, "topic", string_param("A command name, e.g. sd.read; absent lists them."));
@@ -82,6 +108,7 @@ static bool stackchan_camera_output_ok(void) {
 typedef struct {
     noise_ctrl_session_generation_t generation;
     char *request_id;
+    bool console;   /* the frame stays on the USB cable: no token proof needed */
 } stackchan_camera_job_t;
 
 static void stackchan_camera_task(void *arg) {
@@ -91,7 +118,7 @@ static void stackchan_camera_task(void *arg) {
     const char *error = nullptr;
     bool ok = stackchan_camera_capture(&jpeg, &len, &error);
     if (ok) stackchan_audio_shutter();
-    if (ok && !stackchan_camera_output_ok()) {
+    if (ok && !job->console && !stackchan_camera_output_ok()) {
         ok = false;
         error = "camera output needs this connection's token proof";
     }
@@ -117,7 +144,7 @@ static void stackchan_camera_task(void *arg) {
         cJSON_AddStringToObject(failure, "message", error ? error : "camera capture failed");
     }
     free(b64);
-    queue_result(job->generation, job->request_id, result);
+    stackchan_reply(job->generation, job->request_id, result);
     free(job->request_id);
     free(job);
     vTaskDelete(nullptr);
@@ -125,13 +152,15 @@ static void stackchan_camera_task(void *arg) {
 
 /* True when the job owns the reply; false means reply with the error now. */
 static bool stackchan_camera_start(noise_ctrl_session_generation_t generation, const char *request_id) {
-    if (!stackchan_camera_output_ok()) return false;
+    bool console = stackchan_from_console(generation, request_id);
+    if (!console && !stackchan_camera_output_ok()) return false;
     stackchan_camera_job_t *job = (stackchan_camera_job_t *)calloc(1, sizeof(*job));
     if (!job || !(job->request_id = strdup(request_id))) {
         free(job);
         return false;
     }
     job->generation = generation;
+    job->console = console;
     if (xTaskCreate(stackchan_camera_task, "camera_capture", 8192, job, 4, nullptr) != pdPASS) {
         free(job->request_id);
         free(job);
@@ -551,7 +580,7 @@ static void stackchan_sd_task(void *arg) {
                       : job.command == STACKCHAN_SD_READ ? stackchan_sd_read_result(job.params)
                       : job.command == STACKCHAN_SD_WRITE ? stackchan_sd_write_result(job.params)
                                                           : stackchan_sd_delete_result(job.params);
-        queue_result(job.generation, job.request_id, result);
+        stackchan_reply(job.generation, job.request_id, result);
         cJSON_Delete(job.params);
         free(job.request_id);
     }
@@ -687,12 +716,12 @@ static void stackchan_audio_run(stackchan_audio_job_t *job) {
     size_t len = 0;
     uint8_t *data = stackchan_audio_load(job->path, &len, &error);
     if (!data) {
-        queue_result(job->generation, job->request_id, stackchan_error(error));
+        stackchan_reply(job->generation, job->request_id, stackchan_error(error));
         return;
     }
     stackchan_audio_kind_t kind = stackchan_audio_kind(data, len);
     if (muse_voice_in_call() || muse_voice_resting() || kind == STACKCHAN_AUDIO_UNKNOWN) {
-        queue_result(job->generation, job->request_id,
+        stackchan_reply(job->generation, job->request_id,
                      stackchan_error(muse_voice_in_call()    ? "can't play during a live call"
                                      : muse_voice_resting() ? "the speaker is off while the device sleeps"
                                                             : "not a WAV, MP3, Ogg (Opus or Vorbis), FLAC, AAC or M4A file"));
@@ -705,7 +734,7 @@ static void stackchan_audio_run(stackchan_audio_job_t *job) {
     cJSON_AddStringToObject(payload, "format", stackchan_audio_kind_name(kind));
     cJSON_AddBoolToObject(payload, "queued", true);
     cJSON_AddStringToObject(payload, "plays", "after your reply, when this turn ends");
-    queue_result(job->generation, job->request_id, result);
+    stackchan_reply(job->generation, job->request_id, result);
     /* Idle for a moment, not just once: the reply after this answer hasn't
      * necessarily started yet. */
     int64_t until = esp_timer_get_time() + (int64_t)STACKCHAN_AUDIO_WAIT_MAX_S * 1000000;
@@ -799,6 +828,92 @@ static bool stackchan_invoke(const char *command, cJSON *params, noise_ctrl_sess
                                                               : "camera output needs this connection's token proof");
     }
     else return false;
-    queue_result(generation, request_id, result);
+    stackchan_reply(generation, request_id, result);
     return true;
 }
+
+/* ---- USB console ----
+ *
+ * ">sc <id> <command> [params as JSON]" on the SDK's USB console runs a
+ * command as if Muse had asked, Muse or no Muse (tools/stackchan.py); the
+ * answer is one line, "@sc <id> <result JSON>". ">sc <id> mem" answers with
+ * the heap. The SDK keeps its one console hook to itself, so the link wraps
+ * the setter (STACKCHAN_CONSOLE in components/stackchan_body/CMakeLists.txt)
+ * and this hook goes in front of the SDK's. */
+
+static void stackchan_console_print(const char *id, cJSON *result) {
+    char *json = cJSON_PrintUnformatted(result);
+    cJSON_Delete(result);
+    const char *body = json ? json : "{\"ok\":false,\"error\":{\"message\":\"out of memory for the answer\"}}";
+    size_t len = 4 + strlen(id) + 1 + strlen(body) + 1;
+    char *line = (char *)heap_caps_malloc(len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (line) {
+        snprintf(line, len + 1, "@sc %s %s\n", id, body);
+        /* One write: a log line from another task can't land inside it. */
+        fwrite(line, 1, len, stdout);
+        fflush(stdout);
+        free(line);
+    }
+    cJSON_free(json);
+}
+
+#if STACKCHAN_CONSOLE
+static cJSON *stackchan_mem_result(void) {
+    cJSON *payload;
+    cJSON *result = stackchan_ok(&payload);
+    const uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    cJSON_AddNumberToObject(payload, "internal_free", heap_caps_get_free_size(internal));
+    cJSON_AddNumberToObject(payload, "internal_largest", heap_caps_get_largest_free_block(internal));
+    cJSON_AddNumberToObject(payload, "internal_min", heap_caps_get_minimum_free_size(internal));
+    cJSON_AddNumberToObject(payload, "dma_free", heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(payload, "dma_largest",
+                            heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(payload, "psram_free", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    cJSON_AddNumberToObject(payload, "psram_min", heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM));
+    cJSON_AddNumberToObject(payload, "uptime_s", (double)(esp_timer_get_time() / 1000000));
+    return result;
+}
+
+static bool (*stackchan_sdk_console_hook)(const char *line);
+
+static void stackchan_console_run(const char *line) {
+    char id[24] = "", command[48] = "";
+    int used = 0;
+    if (sscanf(line, "%23s %47s %n", id, command, &used) < 2) {
+        stackchan_console_print(id[0] ? id : "?", stackchan_error("usage: >sc <id> <command> [params as JSON]"));
+        return;
+    }
+    char rid[sizeof(STACKCHAN_CONSOLE_ID) + sizeof(id)];
+    snprintf(rid, sizeof(rid), "%s%s", STACKCHAN_CONSOLE_ID, id);
+    if (!strcmp(command, "mem")) {
+        stackchan_console_print(id, stackchan_mem_result());
+        return;
+    }
+    const char *rest = line + used;
+    cJSON *params = *rest ? cJSON_Parse(rest) : cJSON_CreateObject();
+    if (!cJSON_IsObject(params)) {
+        cJSON_Delete(params);
+        stackchan_console_print(id, stackchan_error("the params aren't a JSON object"));
+        return;
+    }
+    stackchan_body_start_once();
+    if (!PRODUCT_CONTROL_INVOKE(command, params, 0, rid)) {
+        stackchan_console_print(id, stackchan_error("no such command"));
+    }
+    cJSON_Delete(params);
+}
+
+static bool stackchan_console_line(const char *line) {
+    if (!strncmp(line, "sc ", 3)) {
+        stackchan_console_run(line + 3);
+        return true;
+    }
+    return stackchan_sdk_console_hook && stackchan_sdk_console_hook(line);
+}
+
+extern "C" void __real_muse_input_set_console_hook(bool (*hook)(const char *line));
+extern "C" void __wrap_muse_input_set_console_hook(bool (*hook)(const char *line)) {
+    stackchan_sdk_console_hook = hook;
+    __real_muse_input_set_console_hook(stackchan_console_line);
+}
+#endif
