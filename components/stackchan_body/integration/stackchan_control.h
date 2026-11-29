@@ -14,10 +14,13 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
 #include "mbedtls/base64.h"
 #include "stackchan_body.h"
 #include "stackchan_camera.h"
+#include "stackchan_help.h"
+#include "stackchan_sd.h"
 #if CONFIG_MUSE_GADGET_BLE_SESSION
 #include "mg_ble.h"
 #endif

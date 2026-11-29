@@ -1,0 +1,102 @@
+#include "stackchan_help.h"
+
+#include <string.h>
+
+static const char OVERVIEW[] =
+    "# StackChan commands\n"
+    "Call stackchan.help with a topic for its details.\n"
+    "- stackchan.look: turn the head to a yaw and pitch, or relax it\n"
+    "- stackchan.motion: canned head motions (nod, shake, ...)\n"
+    "- stackchan.leds: the body's 12 RGB LEDs\n"
+    "- stackchan.status: head position, body parts, head pats\n"
+    "- camera.capture: a photo from the face's camera\n"
+    "- sd.list, sd.read, sd.write, sd.delete: files on the microSD card (topic \"sd\" for all four)\n";
+
+#define SD_PATHS \
+    "Paths are from the card's root, e.g. notes/today.txt; \"\" or \"/\" is the root. Names are ASCII " \
+    "(no Japanese file names); no \"..\", \".\" parts or backslashes; at most 128 characters. Errors say " \
+    "what's wrong, e.g. \"no such file or directory\", \"no SD card, or it isn't FAT formatted\".\n"
+
+#define SD_LIST \
+    "## sd.list\n" \
+    "path (optional, default the root), space (optional boolean).\n" \
+    "Returns entries: [{name, dir, size}] (no size for directories), up to 64; more is true when the " \
+    "directory has others. space: true adds total_bytes and free_bytes, which can take seconds on a " \
+    "large card.\n"
+
+#define SD_READ \
+    "## sd.read\n" \
+    "path (required), offset (bytes, default 0), length (1..8192, default 8192), encoding (text or " \
+    "base64, default base64).\n" \
+    "Returns text or data_base64, length (bytes read), size (the whole file's), eof. For a larger file, " \
+    "read again with offset + length until eof. text needs UTF-8: binary data fails, so use base64; a " \
+    "chunk that would end inside a character stops before it, so use the returned length for the next " \
+    "offset.\n"
+
+#define SD_WRITE \
+    "## sd.write\n" \
+    "path (required), text or data_base64 (exactly one), append (default false: replace the file).\n" \
+    "Creates the file and any missing directories. Send at most about 8 KB per call (the message limit): " \
+    "write a larger file as a first call, then calls with append: true. Returns written (bytes) and size " \
+    "(the file's size after).\n"
+
+#define SD_DELETE \
+    "## sd.delete\n" \
+    "path (required). Deletes a file, or a directory that is empty; not the root.\n"
+
+const stackchan_help_t STACKCHAN_HELP[] = {
+    { "stackchan.look",
+      "## stackchan.look\n"
+      "yaw (-128..128 degrees, negative is the robot's own left, 0 faces forward), pitch (3..87, 87 looks up, "
+      "15 is its resting tilt), speed (10..360 degrees a second, default 90), relax (true releases the servos "
+      "instead of moving). Give yaw, pitch or both; the other stays where it's heading.\n"
+      "Returns at once with the targets; the head gets there at that speed. A look stops a canned motion. "
+      "Stay within 45 degrees of center unless asked to look further. relax lets the head be moved by hand "
+      "and saves power; the next look takes over from wherever the head is.\n" },
+    { "stackchan.motion",
+      "## stackchan.motion\n"
+      "name (required): nod (yes, about 2 s), shake (no, 2 s), happy (sways, 4 s), look_around (8 s), "
+      "panic (quick shakes, 1 s), robot (stiff turns, 3 s).\n"
+      "Returns the motion and its duration_s at once. A look or another motion stops it. Each ends at yaw 0 "
+      "and pitch 15, except shake, which keeps the pitch it started with.\n" },
+    { "stackchan.leds",
+      "## stackchan.leds\n"
+      "red, green, blue (required, 0..168 each; all 0 turns them off), side (both, left or right; default "
+      "both: 6 LEDs a side), effect (solid, pulse: breathes every 2 s, blink: every second, rainbow: cycles "
+      "the hues every 3 s at that brightness), duration_s (0..3600; 0 or absent keeps it on, otherwise that "
+      "side goes dark after).\n"
+      "The LEDs are the robot's own, for mood or a signal; they aren't room lights. A head pat glows pink "
+      "for 3 s over whatever is set, then it comes back.\n" },
+    { "stackchan.status",
+      "## stackchan.status\n"
+      "No parameters. Returns ready, parts (servos, leds, head_touch: whether each answered at start-up), "
+      "head (yaw, pitch, target_yaw, target_pitch, torque, motion), and head_touch (pats and strokes since "
+      "boot, touched_now, last_gesture: press, release, swipe_forward or swipe_backward, and "
+      "last_gesture_age_s).\n"
+      "A pat is answered on the device itself (a wiggle and a pink glow); the counts tell you it happened.\n" },
+    { "camera.capture",
+      "## camera.capture\n"
+      "No parameters. Takes one 320x240 JPEG from the camera in the face, above the screen, in about 2 s, "
+      "and returns it as format jpeg-base64 in data_base64. It sees what the robot faces: turn the head "
+      "with stackchan.look first to aim it. Only one capture runs at a time (\"camera busy\").\n" },
+    { "sd", "# microSD card\n" SD_PATHS SD_LIST SD_READ SD_WRITE SD_DELETE },
+    { "sd.list", SD_LIST SD_PATHS },
+    { "sd.read", SD_READ SD_PATHS },
+    { "sd.write", SD_WRITE SD_PATHS },
+    { "sd.delete", SD_DELETE SD_PATHS },
+};
+
+const size_t STACKCHAN_HELP_COUNT = sizeof(STACKCHAN_HELP) / sizeof(STACKCHAN_HELP[0]);
+
+const char *stackchan_help(const char *topic)
+{
+    if (!topic || !*topic) {
+        return OVERVIEW;
+    }
+    for (size_t i = 0; i < STACKCHAN_HELP_COUNT; i++) {
+        if (strcmp(STACKCHAN_HELP[i].topic, topic) == 0) {
+            return STACKCHAN_HELP[i].text;
+        }
+    }
+    return NULL;
+}

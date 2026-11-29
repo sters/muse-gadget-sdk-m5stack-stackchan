@@ -1,5 +1,6 @@
 """Host checks for the StackChan body's wire formats and conversions."""
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,6 +17,7 @@ HARNESS = r'''
 #include <stdio.h>
 #include <string.h>
 #include "stackchan_proto.h"
+#include "stackchan_help.h"
 
 static void test_scs_packets(void)
 {
@@ -139,8 +141,63 @@ static void test_touch(void)
     assert(!strcmp(stackchan_gesture_name(STACKCHAN_GESTURE_SWIPE_BACKWARD), "swipe_backward"));
 }
 
+static void test_sd_path(void)
+{
+    char out[32];
+    assert(stackchan_sd_path("/sdcard", "", out, sizeof(out)) && !strcmp(out, "/sdcard"));
+    assert(stackchan_sd_path("/sdcard", "/", out, sizeof(out)) && !strcmp(out, "/sdcard"));
+    assert(stackchan_sd_path("/sdcard", "notes/a.txt", out, sizeof(out)) && !strcmp(out, "/sdcard/notes/a.txt"));
+    assert(stackchan_sd_path("/sdcard", "//notes///a.txt/", out, sizeof(out)) && !strcmp(out, "/sdcard/notes/a.txt"));
+    assert(stackchan_sd_path("/sdcard", ".hidden", out, sizeof(out)) && !strcmp(out, "/sdcard/.hidden"));
+    assert(stackchan_sd_path("/sdcard", "a..b", out, sizeof(out)) && !strcmp(out, "/sdcard/a..b"));
+    assert(!stackchan_sd_path("/sdcard", "..", out, sizeof(out)));
+    assert(!stackchan_sd_path("/sdcard", "notes/../../etc", out, sizeof(out)));
+    assert(!stackchan_sd_path("/sdcard", "./a", out, sizeof(out)));
+    assert(!stackchan_sd_path("/sdcard", "a\\b", out, sizeof(out)));
+    assert(!stackchan_sd_path("/sdcard", "a\nb", out, sizeof(out)));
+    assert(!stackchan_sd_path("/sdcard", "this/path/is/much/too/long/for/it", out, sizeof(out)));
+    assert(!stackchan_sd_path("/sdcard", NULL, out, sizeof(out)));
+}
+
+static void test_utf8(void)
+{
+    const uint8_t ascii[] = "hello";
+    assert(stackchan_utf8_prefix(ascii, 5) == 5);
+    const uint8_t kana[] = { 0xE3, 0x81, 0x82, 0xE3, 0x81, 0x84 };   /* "あい" */
+    assert(stackchan_utf8_prefix(kana, 6) == 6);
+    assert(stackchan_utf8_prefix(kana, 5) == 3);                       /* cut inside "い" */
+    assert(stackchan_utf8_prefix(kana, 4) == 3);
+    const uint8_t emoji[] = { 0xF0, 0x9F, 0x98, 0x80 };
+    assert(stackchan_utf8_prefix(emoji, 4) == 4);
+    const uint8_t bad[] = { 'a', 0xFF, 'b' };
+    assert(stackchan_utf8_prefix(bad, 3) == -1);
+    const uint8_t overlong[] = { 0xC0, 0xAF };
+    assert(stackchan_utf8_prefix(overlong, 2) == -1);
+    const uint8_t surrogate[] = { 0xED, 0xA0, 0x80 };
+    assert(stackchan_utf8_prefix(surrogate, 3) == -1);
+    const uint8_t nul[] = { 'a', 0, 'b' };
+    assert(stackchan_utf8_prefix(nul, 3) == -1);
+    const uint8_t broken_tail[] = { 'a', 0xE3, 'b' };
+    assert(stackchan_utf8_prefix(broken_tail, 3) == -1);
+}
+
+static void test_help(void)
+{
+    assert(stackchan_help(NULL) && strstr(stackchan_help(NULL), "stackchan.help"));
+    assert(stackchan_help("") == stackchan_help(NULL));
+    assert(stackchan_help("sd.read") && strstr(stackchan_help("sd.read"), "## sd.read"));
+    assert(strstr(stackchan_help("sd"), "## sd.write") && strstr(stackchan_help("sd"), "## sd.delete"));
+    assert(!stackchan_help("sd.format"));
+    for (size_t i = 0; i < STACKCHAN_HELP_COUNT; i++) {
+        assert(strlen(STACKCHAN_HELP[i].text) < 3000);   /* one reply, well under a message */
+    }
+}
+
 int main(void)
 {
+    test_help();
+    test_sd_path();
+    test_utf8();
     test_scs_packets();
     test_angles();
     test_motions();
@@ -165,10 +222,11 @@ class StackchanProtoTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             src = Path(name) / "harness.c"
             exe = Path(name) / "harness"
-            src.write_text(HARNESS)
+            src.write_text(HARNESS, encoding="utf-8")
             build = subprocess.run(
                 [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-D_DEFAULT_SOURCE", "-fsanitize=address,undefined",
-                 "-I", str(COMPONENT / "include"), str(src), str(COMPONENT / "stackchan_proto.c"), "-lm",
+                 "-I", str(COMPONENT / "include"), str(src), str(COMPONENT / "stackchan_proto.c"),
+                 str(COMPONENT / "stackchan_help.c"), "-lm",
                  "-o", str(exe)],
                 capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
@@ -181,10 +239,18 @@ class StackchanProtoTest(unittest.TestCase):
             self.assertLessEqual(len(guide.read_bytes()), 4096, guide)
 
     def test_commands_advertised_and_dispatched(self):
-        inc = (COMPONENT / "integration" / "stackchan_control.inc").read_text()
-        for command in ("stackchan.look", "stackchan.motion", "stackchan.leds", "stackchan.status"):
+        inc = (COMPONENT / "integration" / "stackchan_control.inc").read_text(encoding="utf-8")
+        for command in ("stackchan.look", "stackchan.motion", "stackchan.leds", "stackchan.status", "stackchan.help"):
             self.assertEqual(inc.count(f'"{command}"'), 2, command)   # add_command and the dispatch
-        mine = (EXAMPLE / "components" / "my_control" / "integration" / "my_control.inc").read_text()
+
+    def test_every_command_has_help(self):
+        inc = (COMPONENT / "integration" / "stackchan_control.inc").read_text(encoding="utf-8")
+        advertised = set(re.findall(r'add_command\(commands, "([a-z_.]+)"', inc)) - {"stackchan.help"}
+        self.assertGreaterEqual(len(advertised), 9)
+        help_c = (COMPONENT / "stackchan_help.c").read_text(encoding="utf-8")
+        topics = set(re.findall(r'^    \{ "([a-z_.]+)",', help_c, re.M))
+        self.assertEqual(advertised - topics, set(), "commands without a stackchan.help topic")
+        mine = (EXAMPLE / "components" / "my_control" / "integration" / "my_control.inc").read_text(encoding="utf-8")
         self.assertEqual(mine.count('"my.greet"'), 2)
 
 
@@ -192,29 +258,29 @@ class LayeringTest(unittest.TestCase):
     """A firmware on this layer keeps stackchan's commands and adds its own."""
 
     def test_layer_leaves_the_hooks_to_a_firmware_on_top(self):
-        header = (COMPONENT / "integration" / "stackchan_control.h").read_text()
+        header = (COMPONENT / "integration" / "stackchan_control.h").read_text(encoding="utf-8")
         for macro in ("PRODUCT_CONTROL_REGISTER_COMMANDS", "PRODUCT_CONTROL_INVOKE"):
             self.assertIn(f"#ifndef {macro}", header)
 
     def test_example_defines_its_hooks_first_and_chains_to_stackchan(self):
         integration = EXAMPLE / "components" / "my_control" / "integration"
-        header = (integration / "my_control.h").read_text()
+        header = (integration / "my_control.h").read_text(encoding="utf-8")
         self.assertLess(header.index("#define PRODUCT_CONTROL_INVOKE"), header.index('#include "stackchan_control.h"'))
-        inc = (integration / "my_control.inc").read_text()
+        inc = (integration / "my_control.inc").read_text(encoding="utf-8")
         self.assertTrue(inc.lstrip().startswith('#include "stackchan_control.inc"'))
         self.assertIn("stackchan_register_commands(commands);", inc)
         self.assertIn("if (stackchan_invoke(command, params, generation, request_id))", inc)
-        cmake = (EXAMPLE / "components" / "my_control" / "CMakeLists.txt").read_text()
+        cmake = (EXAMPLE / "components" / "my_control" / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn("REQUIRES stackchan_body", cmake)
 
     def test_overlays_stack_sdk_then_layer_then_firmware(self):
-        cmake = (HERE.parent / "stackchan.cmake").read_text()
+        cmake = (HERE.parent / "stackchan.cmake").read_text(encoding="utf-8")
         cmake = cmake[cmake.index("set(SDKCONFIG_DEFAULTS"):]
         order =["sdkconfig.defaults", "devices/sdkconfig.muse\"", "sdkconfig.muse-m5stack-cores3",
                  "sdkconfig.stackchan\"", "${_stackchan_paths}", "${STACKCHAN_OVERLAYS}"]
         positions = [cmake.index(item) for item in order]
         self.assertEqual(positions, sorted(positions))
-        example = (EXAMPLE / "CMakeLists.txt").read_text()
+        example = (EXAMPLE / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertLess(example.index("STACKCHAN_OVERLAYS"), example.index("include("))
         self.assertLess(example.index("PRODUCT_CONTROL_COMPONENT"), example.index("include("))
 

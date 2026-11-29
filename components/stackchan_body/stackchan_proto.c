@@ -223,6 +223,92 @@ const char *stackchan_gesture_name(stackchan_gesture_t gesture)
     }
 }
 
+bool stackchan_sd_path(const char *root, const char *rel, char *out, size_t out_size)
+{
+    if (!root || !rel || !out) {
+        return false;
+    }
+    size_t n = strlen(root);
+    if (n + 1 > out_size) {
+        return false;
+    }
+    memcpy(out, root, n + 1);
+    const char *p = rel;
+    while (*p) {
+        while (*p == '/') {
+            p++;
+        }
+        const char *start = p;
+        while (*p && *p != '/') {
+            unsigned char c = (unsigned char)*p;
+            if (c < 0x20 || c == 0x7F || c == '\\') {
+                return false;
+            }
+            p++;
+        }
+        size_t len = (size_t)(p - start);
+        if (len == 0) {
+            continue;
+        }
+        if ((len == 1 && start[0] == '.') || (len == 2 && start[0] == '.' && start[1] == '.')) {
+            return false;
+        }
+        if (n + 1 + len + 1 > out_size) {
+            return false;
+        }
+        out[n++] = '/';
+        memcpy(out + n, start, len);
+        n += len;
+        out[n] = '\0';
+    }
+    return true;
+}
+
+long stackchan_utf8_prefix(const uint8_t *p, size_t len)
+{
+    size_t i = 0;
+    while (i < len) {
+        uint8_t c = p[i];
+        size_t n;
+        uint32_t min;
+        if (c < 0x80) {
+            if (c == 0) {
+                return -1;   /* a NUL would end the JSON string early */
+            }
+            i++;
+            continue;
+        } else if ((c & 0xE0) == 0xC0) {
+            n = 2, min = 0x80;
+        } else if ((c & 0xF0) == 0xE0) {
+            n = 3, min = 0x800;
+        } else if ((c & 0xF8) == 0xF0) {
+            n = 4, min = 0x10000;
+        } else {
+            return -1;
+        }
+        if (i + n > len) {
+            for (size_t k = i + 1; k < len; k++) {
+                if ((p[k] & 0xC0) != 0x80) {
+                    return -1;
+                }
+            }
+            return (long)i;   /* cut off at the end */
+        }
+        uint32_t cp = c & (0x7F >> n);
+        for (size_t k = 1; k < n; k++) {
+            if ((p[i + k] & 0xC0) != 0x80) {
+                return -1;
+            }
+            cp = (cp << 6) | (p[i + k] & 0x3F);
+        }
+        if (cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            return -1;
+        }
+        i += n;
+    }
+    return (long)i;
+}
+
 void stackchan_touch_zones(uint8_t output, uint8_t zones[3])
 {
     for (int i = 0; i < 3; i++) {

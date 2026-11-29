@@ -105,6 +105,17 @@ typedef enum {
 
 const char *stackchan_gesture_name(stackchan_gesture_t gesture);
 
+/* A path on the SD card as Muse gives it ("notes/a.txt", "/notes", "" for
+ * the root) joined to root, into out: false for anything that could leave
+ * root (".." parts), backslashes, control characters, or a path too long.
+ * Repeated and trailing slashes are dropped. */
+bool stackchan_sd_path(const char *root, const char *rel, char *out, size_t out_size);
+
+/* How much of p[0..len) is whole UTF-8 characters: a sequence cut off at the
+ * end (a read that stopped mid-character) is left out. -1 if p holds bytes
+ * that aren't UTF-8 at all. */
+long stackchan_utf8_prefix(const uint8_t *p, size_t len);
+
 void stackchan_touch_zones(uint8_t output, uint8_t zones[3]);
 
 typedef struct {
