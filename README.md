@@ -18,7 +18,7 @@ itself is unmodified (`esp32/docs/product-integration.md` in the SDK):
 | Muse command | What it does |
 |---|---|
 | `stackchan.look` | Turn the head to a yaw (-128..128) and/or pitch (3..87) at a speed, or relax the servos |
-| `stackchan.motion` | Canned motions: `nod`, `shake`, `happy`, `look_around`, `panic`, `robot` |
+| `stackchan.motion` | Canned motions: `nod`, `shake`, `happy`, `look_around`, `panic`, `robot`; or one of Muse's own, as keyframes (yaw, pitch, speed, hold) from the request or a JSON file on the card, repeated if asked |
 | `stackchan.leds` | The 12 RGB LEDs, per side: `solid`, `pulse`, `blink` or `rainbow`, with an optional duration |
 | `stackchan.status` | Head position, the motion playing, which parts answered, head pats and strokes |
 | `camera.capture` | A 320x240 JPEG from the CoreS3's camera (GC0308), the same command and result as the SDK's camera boards, with a shutter sound. About 2 s |

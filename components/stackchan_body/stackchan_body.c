@@ -6,6 +6,7 @@
 #include "stackchan_body.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "bsp/m5stack_core_s3.h"
@@ -63,6 +64,8 @@ typedef struct {
     bool has_yaw, has_pitch, relax;
     float yaw, pitch, speed;
     const stackchan_motion_t *motion;
+    bool owned;                   /* motion is malloc'd, frames and all: the task frees it */
+    int repeat;
     stackchan_side_t side;
     uint8_t rgb[3];
     stackchan_led_effect_t effect;
@@ -320,6 +323,8 @@ typedef struct {
     float cmd_yaw, cmd_pitch, target_yaw, target_pitch, speed;
     bool torque;
     const stackchan_motion_t *motion;
+    bool motion_owned;
+    int repeat_left;
     int frame;
     int64_t next_frame_us;
     stackchan_keyframe_t pat_frames[4];
@@ -346,9 +351,21 @@ static void set_targets(body_t *b, float yaw, float pitch, float speed)
     }
 }
 
-static void motion_start(body_t *b, const stackchan_motion_t *m)
+static void motion_clear(body_t *b)
 {
+    if (b->motion_owned) {
+        free((void *)b->motion);
+    }
+    b->motion = NULL;
+    b->motion_owned = false;
+}
+
+static void motion_start(body_t *b, const stackchan_motion_t *m, bool owned, int repeat)
+{
+    motion_clear(b);
     b->motion = m;
+    b->motion_owned = owned;
+    b->repeat_left = repeat > 1 ? repeat - 1 : 0;
     b->frame = 0;
     b->next_frame_us = 0;
 }
@@ -359,8 +376,13 @@ static void motion_step(body_t *b, int64_t now)
         return;
     }
     if (b->frame >= b->motion->n_frames) {
-        b->motion = NULL;
-        return;
+        if (b->repeat_left > 0) {
+            b->repeat_left--;
+            b->frame = 0;
+        } else {
+            motion_clear(b);
+            return;
+        }
     }
     const stackchan_keyframe_t *f = &b->motion->frames[b->frame++];
     set_targets(b, f->yaw, f->pitch, f->speed);
@@ -377,7 +399,7 @@ static void head_pat(body_t *b, int64_t now)
         };
         memcpy(b->pat_frames, frames, sizeof(frames));
         b->pat = (stackchan_motion_t){ "pat", b->pat_frames, 4 };
-        motion_start(b, &b->pat);
+        motion_start(b, &b->pat, false, 1);
     }
     b->glow_until_us = now + PAT_GLOW_MS * 1000LL;
 }
@@ -389,7 +411,7 @@ static void handle(body_t *b, const body_req_t *req, int64_t now)
         if (!b->servos) {
             return;
         }
-        b->motion = NULL;
+        motion_clear(b);
         if (req->relax) {
             servo_torque(&STACKCHAN_YAW, false);
             servo_torque(&STACKCHAN_PITCH, false);
@@ -402,7 +424,9 @@ static void handle(body_t *b, const body_req_t *req, int64_t now)
         return;
     case REQ_MOTION:
         if (b->servos) {
-            motion_start(b, req->motion);
+            motion_start(b, req->motion, req->owned, req->repeat);
+        } else if (req->owned) {
+            free((void *)req->motion);
         }
         return;
     case REQ_LEDS:
@@ -620,8 +644,29 @@ bool stackchan_body_look(const float *yaw_deg, const float *pitch_deg, float spe
 
 bool stackchan_body_motion(const stackchan_motion_t *motion)
 {
-    body_req_t req = { .kind = REQ_MOTION, .motion = motion };
+    body_req_t req = { .kind = REQ_MOTION, .motion = motion, .repeat = 1 };
     return motion && body_send(&req);
+}
+
+bool stackchan_body_motion_frames(const stackchan_keyframe_t *frames, int n, int repeat)
+{
+    if (!frames || n < 1 || n > STACKCHAN_CUSTOM_FRAMES_MAX) {
+        return false;
+    }
+    /* One block, freed by the body task once the motion ends or gives way. */
+    stackchan_motion_t *m = malloc(sizeof(*m) + (size_t)n * sizeof(*frames));
+    if (!m) {
+        return false;
+    }
+    stackchan_keyframe_t *copy = (stackchan_keyframe_t *)(m + 1);
+    memcpy(copy, frames, (size_t)n * sizeof(*frames));
+    *m = (stackchan_motion_t){ "custom", copy, (uint8_t)n };
+    body_req_t req = { .kind = REQ_MOTION, .motion = m, .owned = true, .repeat = repeat };
+    if (!body_send(&req)) {
+        free(m);
+        return false;
+    }
+    return true;
 }
 
 bool stackchan_body_leds(stackchan_side_t side, uint8_t r, uint8_t g, uint8_t b, stackchan_led_effect_t effect,

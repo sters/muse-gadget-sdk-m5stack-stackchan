@@ -245,14 +245,88 @@ static cJSON *stackchan_look(cJSON *params) {
     return result;
 }
 
-static cJSON *stackchan_motion(cJSON *params) {
-    cJSON *name = params ? cJSON_GetObjectItem(params, "name") : nullptr;
-    const stackchan_motion_t *motion = cJSON_IsString(name) ? stackchan_motion_find(name->valuestring) : nullptr;
-    if (!motion) {
-        return stackchan_error("unknown motion name");
+#define STACKCHAN_MOTION_MAX_S 120
+#define STACKCHAN_MOTION_REPEAT_MAX 20
+
+static const char *stackchan_sd_str(cJSON *params, const char *name);
+static uint8_t *stackchan_sd_load(const char *path, size_t *len, const char **error);
+
+/* A motion of one's own: frames [{yaw, pitch, speed, hold_ms}], from the
+ * request or a JSON file on the card (the array, or {frames, repeat}). */
+static cJSON *stackchan_custom_motion(cJSON *params, const stackchan_body_status_t *st) {
+    cJSON *source = nullptr;
+    cJSON *frames = cJSON_GetObjectItem(params, "frames");
+    cJSON *repeat_item = cJSON_GetObjectItem(params, "repeat");
+    const char *path = stackchan_sd_str(params, "path");
+    char error[120] = "";
+    if (!frames && path) {
+        const char *load_error = nullptr;
+        size_t len = 0;
+        uint8_t *data = stackchan_sd_load(path, &len, &load_error);
+        if (!data) {
+            snprintf(error, sizeof(error), "%s: %s", path, load_error);
+            return stackchan_error(error);
+        }
+        source = cJSON_ParseWithLength((const char *)data, len);
+        free(data);
+        frames = cJSON_IsObject(source) ? cJSON_GetObjectItem(source, "frames") : source;
+        if (!repeat_item && cJSON_IsObject(source)) repeat_item = cJSON_GetObjectItem(source, "repeat");
     }
+    int n = cJSON_IsArray(frames) ? cJSON_GetArraySize(frames) : 0;
+    double repeat = cJSON_IsNumber(repeat_item) ? repeat_item->valuedouble : 1;
+    stackchan_keyframe_t keys[STACKCHAN_CUSTOM_FRAMES_MAX];
+    uint32_t ms = 0;
+    if (n < 1 || n > STACKCHAN_CUSTOM_FRAMES_MAX) {
+        snprintf(error, sizeof(error), "frames must be an array of 1..%d {yaw, pitch, speed, hold_ms}",
+                 STACKCHAN_CUSTOM_FRAMES_MAX);
+    } else if (!(repeat >= 1 && repeat <= STACKCHAN_MOTION_REPEAT_MAX) || repeat != (int)repeat) {
+        snprintf(error, sizeof(error), "repeat is 1..%d", STACKCHAN_MOTION_REPEAT_MAX);
+    }
+    int i = 0;
+    for (cJSON *f = error[0] ? nullptr : frames->child; f; f = f->next, i++) {
+        bool has_yaw = false, has_pitch = false, has_speed = false, has_hold = false;
+        double yaw = NAN, pitch = NAN, speed = 90, hold = 0;
+        if (!cJSON_IsObject(f) ||
+            !stackchan_number(f, "yaw", STACKCHAN_YAW.min_deg, STACKCHAN_YAW.max_deg, &has_yaw, &yaw) ||
+            !stackchan_number(f, "pitch", 0, 90, &has_pitch, &pitch) ||
+            !stackchan_number(f, "speed", 10, 360, &has_speed, &speed) ||
+            !stackchan_number(f, "hold_ms", 0, 10000, &has_hold, &hold) || !has_hold) {
+            snprintf(error, sizeof(error),
+                     "frame %d: hold_ms (0..10000) is required; yaw -128..128, pitch 3..87, speed 10..360", i);
+            break;
+        }
+        keys[i] = { has_yaw ? (float)yaw : NAN, has_pitch ? (float)pitch : NAN, (float)speed, (uint16_t)hold };
+        ms += (uint32_t)hold;
+    }
+    cJSON_Delete(source);
+    if (!error[0] && (uint64_t)ms * (int)repeat > STACKCHAN_MOTION_MAX_S * 1000ULL) {
+        snprintf(error, sizeof(error), "the motion runs past %d s (hold_ms times repeat)", STACKCHAN_MOTION_MAX_S);
+    }
+    if (error[0]) return stackchan_error(error);
+    if (!st->ready || !st->servos) {
+        return stackchan_error(st->ready ? "the servos didn't answer at start-up" : "the body is still starting");
+    }
+    if (!stackchan_body_motion_frames(keys, n, (int)repeat)) return stackchan_error("the body is busy; try again");
+    cJSON *payload;
+    cJSON *result = stackchan_ok(&payload);
+    cJSON_AddStringToObject(payload, "motion", "custom");
+    cJSON_AddNumberToObject(payload, "frames", n);
+    cJSON_AddNumberToObject(payload, "repeat", (int)repeat);
+    cJSON_AddNumberToObject(payload, "duration_s", ms * (int)repeat / 1000.0);
+    return result;
+}
+
+static cJSON *stackchan_motion(cJSON *params) {
     stackchan_body_status_t st;
     stackchan_body_status(&st);
+    cJSON *name = params ? cJSON_GetObjectItem(params, "name") : nullptr;
+    if (!name && params && (cJSON_GetObjectItem(params, "frames") || cJSON_GetObjectItem(params, "path"))) {
+        return stackchan_custom_motion(params, &st);
+    }
+    const stackchan_motion_t *motion = cJSON_IsString(name) ? stackchan_motion_find(name->valuestring) : nullptr;
+    if (!motion) {
+        return stackchan_error("unknown motion name (or give frames, or a path to a motion file)");
+    }
     if (!st.ready || !st.servos) {
         return stackchan_error(st.ready ? "the servos didn't answer at start-up" : "the body is still starting");
     }

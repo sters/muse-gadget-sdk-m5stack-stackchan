@@ -36,6 +36,11 @@ void stackchan_body_start(void);
 bool stackchan_body_look(const float *yaw_deg, const float *pitch_deg, float speed_dps, bool relax);
 bool stackchan_body_motion(const stackchan_motion_t *motion);
 
+/* A motion of one's own: the frames are copied, played repeat times (1 or
+ * more), and stopped like a canned one. Its status name is "custom". */
+#define STACKCHAN_CUSTOM_FRAMES_MAX 64
+bool stackchan_body_motion_frames(const stackchan_keyframe_t *frames, int n, int repeat);
+
 /* duration_ms 0 keeps the effect until the next call; otherwise that side
  * goes dark when it ends. */
 bool stackchan_body_leds(stackchan_side_t side, uint8_t r, uint8_t g, uint8_t b, stackchan_led_effect_t effect,

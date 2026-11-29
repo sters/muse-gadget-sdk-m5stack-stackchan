@@ -31,9 +31,12 @@ static void stackchan_add_commands(cJSON *commands) {
     cJSON_AddItemToObject(look, "relax", stackchan_param("boolean", nullptr));
     add_command(commands, "stackchan.look", "Turn the head, or relax its servos.", nullptr, look);
 
-    cJSON *motion_required = cJSON_CreateObject();
-    cJSON_AddItemToObject(motion_required, "name", string_param("nod, shake, happy, look_around, panic, robot"));
-    add_command(commands, "stackchan.motion", "Play a canned head motion.", motion_required, nullptr);
+    cJSON *motion_opt = cJSON_CreateObject();
+    cJSON_AddItemToObject(motion_opt, "name", string_param("nod, shake, happy, look_around, panic, robot"));
+    cJSON_AddItemToObject(motion_opt, "frames", stackchan_param("array", "your own: [{yaw, pitch, speed, hold_ms}]"));
+    cJSON_AddItemToObject(motion_opt, "path", string_param("a motion file on the card"));
+    cJSON_AddItemToObject(motion_opt, "repeat", stackchan_param("integer", nullptr));
+    add_command(commands, "stackchan.motion", "Play a canned head motion, or one of your own.", nullptr, motion_opt);
 
     cJSON *leds_required = cJSON_CreateObject();
     cJSON_AddItemToObject(leds_required, "red", stackchan_param("integer", "0..168"));

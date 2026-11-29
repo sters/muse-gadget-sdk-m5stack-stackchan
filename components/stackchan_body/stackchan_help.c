@@ -86,7 +86,16 @@ const stackchan_help_t STACKCHAN_HELP[] = {
       "name (required): nod (yes, about 2 s), shake (no, 2 s), happy (sways, 4 s), look_around (8 s), "
       "panic (quick shakes, 1 s), robot (stiff turns, 3 s).\n"
       "Returns the motion and its duration_s at once. A look or another motion stops it. Each ends at yaw 0 "
-      "and pitch 15, except shake, which keeps the pitch it started with.\n" },
+      "and pitch 15, except shake, which keeps the pitch it started with.\n"
+      "Your own motion, instead of name: frames, up to 64 of {yaw, pitch, speed, hold_ms}, or path, a JSON "
+      "file on the card holding that array (or {\"frames\": [...], \"repeat\": n}); repeat (1..20, default 1) "
+      "plays it that many times. Each frame heads for its yaw and pitch (leave one out to keep that axis) "
+      "at speed degrees a second (10..360, default 90), and the next frame starts hold_ms (required, "
+      "0..10000) later: give a frame long enough to get there, angle over speed. Up to 120 s in all. "
+      "Example, a happy wiggle: [{\"yaw\": 20, \"pitch\": 30, \"speed\": 200, \"hold_ms\": 250}, {\"yaw\": "
+      "-20, \"speed\": 200, \"hold_ms\": 250}, {\"yaw\": 0, \"pitch\": 15, \"speed\": 120, \"hold_ms\": "
+      "300}] with repeat 3. Save one you like with sd.write to call it again by path; timeline.play takes "
+      "the same frames in a stackchan.motion step.\n" },
     { "stackchan.leds",
       "## stackchan.leds\n"
       "red, green, blue (required, 0..168 each; all 0 turns them off), side (both, left or right; default "
