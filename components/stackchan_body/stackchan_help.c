@@ -42,7 +42,9 @@ static const char OVERVIEW[] =
     "path (required), text or data_base64 (exactly one), append (default false: replace the file).\n" \
     "Creates the file and any missing directories. Send at most about 8 KB per call (the message limit): " \
     "write a larger file as a first call, then calls with append: true. Returns written (bytes) and size " \
-    "(the file's size after). For anything but a short text, use sd.fetch instead: it's far faster.\n"
+    "(the file's size after). For anything but a short text, use sd.fetch instead: it's far faster, and " \
+    "base64 you write out by hand can go wrong without changing its length, so a matching size doesn't " \
+    "prove a binary file arrived intact.\n"
 
 #define SD_FETCH \
     "## sd.fetch\n" \
