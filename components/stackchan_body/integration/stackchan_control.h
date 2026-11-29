@@ -51,6 +51,12 @@ static bool stackchan_invoke(const char *command, cJSON *params, noise_ctrl_sess
 #ifndef PRODUCT_CONTROL_REGISTER_COMMANDS
 #define PRODUCT_CONTROL_REGISTER_COMMANDS stackchan_register_commands
 #endif
+/* The SDK calls the one hook; it becomes a wrapper that measures what the
+ * firmware's hook (or this layer's) adds to link.register. */
+static void (*const stackchan_firmware_register)(cJSON *commands) = PRODUCT_CONTROL_REGISTER_COMMANDS;
+static void stackchan_register_measured(cJSON *commands);
+#undef PRODUCT_CONTROL_REGISTER_COMMANDS
+#define PRODUCT_CONTROL_REGISTER_COMMANDS stackchan_register_measured
 #ifndef PRODUCT_CONTROL_INVOKE
 #define PRODUCT_CONTROL_INVOKE stackchan_invoke
 #endif

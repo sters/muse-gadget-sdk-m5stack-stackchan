@@ -314,6 +314,117 @@ int main(void)
 '''
 
 
+# This layer's share of link.register, built as the SDK builds it. The SDK
+# prints the whole message into at most 8 KB and doesn't register past that.
+# On the device (tools/stackchan.py register) the commands were 5284 bytes, the
+# SDK's own 2441 of them, and the rest of the message 416: this budget leaves
+# the SDK room to grow and a firmware on top room for its own.
+REGISTER_BUDGET = 3584
+
+REGISTER_HARNESS = r"""
+#include <cstdio>
+#include <string>
+#include <vector>
+
+struct cJSON {
+    enum Kind { OBJECT, STRING, NUMBER } kind = OBJECT;
+    std::string key, text;
+    double number = 0;
+    std::vector<cJSON *> items;
+};
+
+static cJSON *cJSON_CreateObject() { return new cJSON(); }
+static cJSON *cJSON_AddItemToObject(cJSON *object, const char *key, cJSON *item) {
+    item->key = key;
+    object->items.push_back(item);
+    return item;
+}
+static cJSON *cJSON_AddStringToObject(cJSON *object, const char *key, const char *text) {
+    cJSON *item = new cJSON();
+    item->kind = cJSON::STRING;
+    item->text = text;
+    return cJSON_AddItemToObject(object, key, item);
+}
+static cJSON *cJSON_AddNumberToObject(cJSON *object, const char *key, double number) {
+    cJSON *item = new cJSON();
+    item->kind = cJSON::NUMBER;
+    item->number = number;
+    return cJSON_AddItemToObject(object, key, item);
+}
+static cJSON *cJSON_GetObjectItem(const cJSON *object, const char *key) {
+    for (cJSON *item : object->items) {
+        if (item->key == key) return item;
+    }
+    return nullptr;
+}
+
+/* What cJSON_PrintUnformatted makes of it. */
+static void quote(std::string &out, const std::string &text) {
+    out += '"';
+    for (unsigned char c : text) {
+        if (c == '"' || c == '\\') {
+            out += '\\';
+            out += (char)c;
+        } else if (c < 0x20) {
+            char esc[8];
+            snprintf(esc, sizeof(esc), "\\u%04x", c);
+            out += esc;
+        } else {
+            out += (char)c;
+        }
+    }
+    out += '"';
+}
+static void print(const cJSON *item, std::string &out) {
+    if (item->kind == cJSON::STRING) {
+        quote(out, item->text);
+    } else if (item->kind == cJSON::NUMBER) {
+        char num[32];
+        snprintf(num, sizeof(num), "%.17g", item->number);
+        out += num;
+    } else {
+        out += '{';
+        for (size_t i = 0; i < item->items.size(); i++) {
+            if (i) out += ',';
+            quote(out, item->items[i]->key);
+            out += ':';
+            print(item->items[i], out);
+        }
+        out += '}';
+    }
+}
+
+/* The SDK's own (main/noise_control.cpp). */
+static cJSON *string_param(const char *description) {
+    cJSON *param = cJSON_CreateObject();
+    cJSON_AddStringToObject(param, "type", "string");
+    if (description) cJSON_AddStringToObject(param, "description", description);
+    return param;
+}
+static void add_command(cJSON *commands, const char *name, const char *description, cJSON *required,
+                        cJSON *optional) {
+    cJSON *command = cJSON_CreateObject();
+    cJSON_AddStringToObject(command, "description", description);
+    cJSON_AddItemToObject(command, "required", required ? required : cJSON_CreateObject());
+    cJSON_AddItemToObject(command, "optional", optional ? optional : cJSON_CreateObject());
+    cJSON_AddItemToObject(commands, name, command);
+}
+
+#include "stackchan_register.inc"
+
+int main() {
+    cJSON *commands = cJSON_CreateObject();
+    stackchan_add_commands(commands);
+    std::string empty, out;
+    print(cJSON_CreateObject(), empty);
+    print(commands, out);
+    /* The braces belong to the SDK's object, which ours go into. */
+    printf("%zu %zu\n", out.size() - empty.size(), commands->items.size());
+    return 0;
+}
+"""
+
+
 def compiler():
     cc = os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
     return cc
@@ -339,18 +450,41 @@ class StackchanProtoTest(unittest.TestCase):
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertIn("stackchan proto passed", ran.stdout)
 
+    def test_register_fits_its_budget(self):
+        cxx = os.environ.get("CXX") or shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+        if not cxx:
+            self.skipTest("no C++ compiler (set CXX)")
+        with tempfile.TemporaryDirectory() as name:
+            src = Path(name) / "register.cpp"
+            exe = Path(name) / "register"
+            src.write_text(REGISTER_HARNESS, encoding="utf-8")
+            build = subprocess.run(
+                [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                 "-I", str(COMPONENT / "integration"), str(src), "-o", str(exe)],
+                capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+            ran = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
+        size, count = (int(v) for v in ran.stdout.split())
+        inc = (COMPONENT / "integration" / "stackchan_register.inc").read_text(encoding="utf-8")
+        self.assertEqual(count, len(re.findall(r'add_command\(commands, "', inc)))
+        self.assertLessEqual(size, REGISTER_BUDGET,
+                             f"this layer's commands take {size} bytes of link.register: shorten descriptions "
+                             f"(the details belong in stackchan.help)")
+
     def test_guides_fit(self):
         for guide in (HERE.parent / "guide.md", EXAMPLE / "guide.md"):
             self.assertLessEqual(len(guide.read_bytes()), 4096, guide)
 
     def test_commands_advertised_and_dispatched(self):
+        registered = (COMPONENT / "integration" / "stackchan_register.inc").read_text(encoding="utf-8")
         inc = (COMPONENT / "integration" / "stackchan_control.inc").read_text(encoding="utf-8")
         for command in ("stackchan.look", "stackchan.motion", "stackchan.leds", "stackchan.status", "stackchan.help",
-                        "audio.play", "audio.stop"):
-            self.assertGreaterEqual(inc.count(f'"{command}"'), 2, command)   # add_command and the dispatch
+                        "audio.play", "audio.stop", "camera.capture"):
+            self.assertRegex(registered, rf'add_command\(commands,\s+"{re.escape(command)}"', command)
+            self.assertIn(f'"{command}"', inc, command)   # the dispatch
 
     def test_every_command_has_help(self):
-        inc = (COMPONENT / "integration" / "stackchan_control.inc").read_text(encoding="utf-8")
+        inc = (COMPONENT / "integration" / "stackchan_register.inc").read_text(encoding="utf-8")
         advertised = set(re.findall(r'add_command\(commands, "([a-z_.]+)"', inc)) - {"stackchan.help"}
         self.assertGreaterEqual(len(advertised), 11)
         help_c = (COMPONENT / "stackchan_help.c").read_text(encoding="utf-8")

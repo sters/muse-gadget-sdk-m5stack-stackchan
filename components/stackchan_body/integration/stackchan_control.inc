@@ -4,8 +4,6 @@
  * session. */
 #pragma once
 
-static void stackchan_register_sd_commands(cJSON *commands);
-
 /* A request from the USB console (the end of this file) has generation 0,
  * which the SDK's queue_result drops: its answer goes back on the console. */
 #define STACKCHAN_CONSOLE_ID "console:"
@@ -36,69 +34,45 @@ static void stackchan_body_start_once(void) {
     std::call_once(once, stackchan_body_start);
 }
 
-/* description may be null: link.register is sent on every connect within
- * 8 KB, so the details live in stackchan.help and descriptions stay short. */
-static cJSON *stackchan_param(const char *type, const char *description) {
-    cJSON *param = cJSON_CreateObject();
-    cJSON_AddStringToObject(param, "type", type);
-    if (description) cJSON_AddStringToObject(param, "description", description);
-    return param;
+#include "stackchan_register.inc"
+
+/* The SDK prints link.register into at most 8 KB and doesn't register at all
+ * past that; the rest of the message takes a few hundred bytes. */
+#define STACKCHAN_REGISTER_LIMIT 8192
+#define STACKCHAN_REGISTER_WARN 7680
+
+static size_t stackchan_register_bytes;   /* commands_v2, at the last registration */
+
+static size_t stackchan_json_bytes(cJSON *json) {
+    char *buf = (char *)heap_caps_malloc(STACKCHAN_REGISTER_LIMIT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) return 0;
+    size_t n = cJSON_PrintPreallocated(json, buf, STACKCHAN_REGISTER_LIMIT, false) ? strlen(buf)
+                                                                                   : STACKCHAN_REGISTER_LIMIT;
+    free(buf);
+    return n;
 }
 
 static void stackchan_register_commands(cJSON *commands) {
     /* Registration is the first thing a session does, so the body comes up
      * with the first connection. */
     stackchan_body_start_once();
+    stackchan_add_commands(commands);
+}
 
-    cJSON *help = cJSON_CreateObject();
-    cJSON_AddItemToObject(help, "topic", string_param("A command name, e.g. sd.read; absent lists them."));
-    add_command(commands, "stackchan.help",
-                "How to use this robot's commands (stackchan.*, sd.*, audio.*, camera.capture): ranges, limits, examples.",
-                nullptr, help);
-
-    cJSON *look = cJSON_CreateObject();
-    cJSON_AddItemToObject(look, "yaw", stackchan_param("number", "-128 (its left)..128"));
-    cJSON_AddItemToObject(look, "pitch", stackchan_param("number", "3 (down)..87 (up)"));
-    cJSON_AddItemToObject(look, "speed", stackchan_param("number", "deg/s, 10..360"));
-    cJSON_AddItemToObject(look, "relax", stackchan_param("boolean", nullptr));
-    add_command(commands, "stackchan.look", "Turn the head, or relax its servos.", nullptr, look);
-
-    cJSON *motion_required = cJSON_CreateObject();
-    cJSON_AddItemToObject(motion_required, "name", string_param("nod, shake, happy, look_around, panic, robot"));
-    add_command(commands, "stackchan.motion", "Play a canned head motion.", motion_required, nullptr);
-
-    cJSON *leds_required = cJSON_CreateObject();
-    cJSON_AddItemToObject(leds_required, "red", stackchan_param("integer", "0..168"));
-    cJSON_AddItemToObject(leds_required, "green", stackchan_param("integer", "0..168"));
-    cJSON_AddItemToObject(leds_required, "blue", stackchan_param("integer", "0..168"));
-    cJSON *leds_optional = cJSON_CreateObject();
-    cJSON_AddItemToObject(leds_optional, "side", string_param("both, left, right"));
-    cJSON_AddItemToObject(leds_optional, "effect", string_param("solid, pulse, blink, rainbow"));
-    cJSON_AddItemToObject(leds_optional, "duration_s", stackchan_param("integer", nullptr));
-    add_command(commands, "stackchan.leds", "Light the body's RGB LEDs.", leds_required, leds_optional);
-
-    add_command(commands, "stackchan.status", "Head position, motion, body parts and head pats.", nullptr,
-                nullptr);
-
-    /* The SDK's own camera.capture is only built for its camera boards, so
-     * the CoreS3 takes the same name and result shape. */
-    add_command(commands, "camera.capture",
-                "Capture one still 320x240 JPEG frame from the camera in the face, above the screen. "
-                "The frame is returned as base64 only when this command is explicitly invoked.",
-                nullptr, nullptr);
-    cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", 30000);
-
-    stackchan_register_sd_commands(commands);
-
-    cJSON *play_req = cJSON_CreateObject();
-    cJSON_AddItemToObject(play_req, "path", string_param("A sound file on the microSD card"));
-    cJSON *play_opt = cJSON_CreateObject();
-    cJSON_AddItemToObject(play_opt, "now", stackchan_param("boolean", "play before you speak"));
-    add_command(commands, "audio.play", "Play a sound file (WAV, MP3, Ogg Opus/Vorbis, FLAC, AAC) on the speaker.",
-                play_req, play_opt);
-    /* now waits for the sound: up to 60 s, after the file loads. */
-    cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "audio.play"), "timeout_ms", 90000);
-    add_command(commands, "audio.stop", "Stop the sound audio.play is playing.", nullptr, nullptr);
+/* Wraps the firmware's hook (or this layer's), so the size counts every
+ * layer's commands. */
+static void stackchan_register_measured(cJSON *commands) {
+    size_t sdk = stackchan_json_bytes(commands);
+    stackchan_firmware_register(commands);
+    stackchan_register_bytes = stackchan_json_bytes(commands);
+    if (stackchan_register_bytes >= STACKCHAN_REGISTER_WARN) {
+        ESP_LOGE("stackchan", "link.register's commands are %u bytes, the SDK's %u of them: past about %u the "
+                 "device can't register; shorten the descriptions", (unsigned)stackchan_register_bytes,
+                 (unsigned)sdk, (unsigned)STACKCHAN_REGISTER_WARN);
+    } else {
+        ESP_LOGI("stackchan", "link.register's commands: %u bytes, the SDK's %u of them",
+                 (unsigned)stackchan_register_bytes, (unsigned)sdk);
+    }
 }
 
 static void stackchan_audio_shutter(void);
@@ -402,8 +376,6 @@ static cJSON *stackchan_help_result(cJSON *params) {
 /* A read's chunk: its base64 stays well under a control message. */
 #define STACKCHAN_SD_READ_MAX 8192
 #define STACKCHAN_SD_LIST_MAX 64
-/* An inbound frame holds about 12 KB, so a write's data stays near this. */
-#define STACKCHAN_SD_WRITE_HINT "8 KB"
 
 enum { STACKCHAN_SD_LIST, STACKCHAN_SD_READ, STACKCHAN_SD_WRITE, STACKCHAN_SD_DELETE, STACKCHAN_SD_SHOW_IMAGE };
 static const char *const stackchan_sd_names[] = { "sd.list", "sd.read", "sd.write", "sd.delete", "sd.show_image" };
@@ -415,40 +387,6 @@ static int stackchan_sd_command(const char *command) {
     return -1;
 }
 
-static void stackchan_register_sd_commands(cJSON *commands) {
-    cJSON *list_opt = cJSON_CreateObject();
-    cJSON_AddItemToObject(list_opt, "path", string_param(nullptr));
-    cJSON_AddItemToObject(list_opt, "space", stackchan_param("boolean", nullptr));
-    add_command(commands, "sd.list", "List a directory on the microSD card.", nullptr, list_opt);
-
-    cJSON *read_req = cJSON_CreateObject();
-    cJSON_AddItemToObject(read_req, "path", string_param(nullptr));
-    cJSON *read_opt = cJSON_CreateObject();
-    cJSON_AddItemToObject(read_opt, "offset", stackchan_param("integer", nullptr));
-    cJSON_AddItemToObject(read_opt, "length", stackchan_param("integer", "up to 8192"));
-    cJSON_AddItemToObject(read_opt, "encoding", string_param("text or base64"));
-    add_command(commands, "sd.read", "Read part of a file on the microSD card.", read_req, read_opt);
-
-    cJSON *write_req = cJSON_CreateObject();
-    cJSON_AddItemToObject(write_req, "path", string_param(nullptr));
-    cJSON *write_opt = cJSON_CreateObject();
-    cJSON_AddItemToObject(write_opt, "text", string_param(nullptr));
-    cJSON_AddItemToObject(write_opt, "data_base64", string_param(nullptr));
-    cJSON_AddItemToObject(write_opt, "append", stackchan_param("boolean", nullptr));
-    add_command(commands, "sd.write", "Write a file on the microSD card, up to " STACKCHAN_SD_WRITE_HINT " a call.",
-                write_req, write_opt);
-
-    cJSON *delete_req = cJSON_CreateObject();
-    cJSON_AddItemToObject(delete_req, "path", string_param(nullptr));
-    add_command(commands, "sd.delete", "Delete a file or empty directory on the microSD card.", delete_req,
-                nullptr);
-
-    cJSON *show_req = cJSON_CreateObject();
-    cJSON_AddItemToObject(show_req, "path", string_param(nullptr));
-    cJSON *show_opt = cJSON_CreateObject();
-    cJSON_AddItemToObject(show_opt, "duration_s", stackchan_param("number", "default 10; 0 keeps it"));
-    add_command(commands, "sd.show_image", "Show a JPEG from the microSD card on the screen.", show_req, show_opt);
-}
 
 static const char *stackchan_sd_str(cJSON *params, const char *name) {
     cJSON *item = params ? cJSON_GetObjectItem(params, name) : nullptr;
@@ -999,6 +937,18 @@ static void stackchan_console_run(const char *line) {
     snprintf(rid, sizeof(rid), "%s%s", STACKCHAN_CONSOLE_ID, id);
     if (!strcmp(command, "mem")) {
         stackchan_console_print(id, stackchan_mem_result());
+        return;
+    }
+    if (!strcmp(command, "register")) {
+        cJSON *payload = nullptr;
+        cJSON *result = stackchan_register_bytes ? stackchan_ok(&payload)
+                                                 : stackchan_error("not registered with Muse since boot");
+        if (stackchan_register_bytes) {
+            cJSON_AddNumberToObject(payload, "commands_bytes", stackchan_register_bytes);
+            cJSON_AddNumberToObject(payload, "warn_bytes", STACKCHAN_REGISTER_WARN);
+            cJSON_AddNumberToObject(payload, "limit_bytes", STACKCHAN_REGISTER_LIMIT);
+        }
+        stackchan_console_print(id, result);
         return;
     }
     const char *rest = line + used;

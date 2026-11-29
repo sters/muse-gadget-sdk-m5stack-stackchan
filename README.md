@@ -150,7 +150,8 @@ the device connects to Muse.
 With the device on the USB cable, `tools/stackchan.py` runs any of the
 commands above as if Muse had asked, Muse connected or not, and prints the
 result. `mem` shows the heap: internal RAM free, its largest block, the least
-it has had since boot, DMA-capable RAM and PSRAM.
+it has had since boot, DMA-capable RAM and PSRAM. `register` shows how much
+of `link.register` the commands took at the last connection.
 
 ```powershell
 python tools/stackchan.py mem
@@ -203,7 +204,12 @@ stackchan_validate()
 ```
 
 What no layer can change: the SDK's OTA, BLE, pairing and partitions, and the
-8 KB limit on `link.register` that every layer's commands share.
+8 KB limit on `link.register` that every layer's commands share. The SDK
+doesn't register at all past it. Each connection logs the commands' size
+(`link.register's commands: ... bytes`), as an error from 7.5 KB, and
+`tools/stackchan.py register` shows it. Measured with Muse's own commands,
+about 2.4 KB, and the rest of the message, about 0.4 KB, this layer's take
+2.8 KB; the host tests hold them under 3.5 KB.
 
 ## Tests
 
