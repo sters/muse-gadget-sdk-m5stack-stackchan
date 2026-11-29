@@ -62,8 +62,11 @@ static const char OVERVIEW[] =
 #define SD_SHOW_IMAGE \
     "## sd.show_image\n" \
     "path (required): a baseline JPEG on the card, up to 2 MB (not progressive, not PNG; one with an " \
-    "unusual colour sampling fails too, so re-save a picture as 4:2:0, best at 320x240). duration_s " \
-    "(0..3600, default 10; 0 keeps it up). The screen is 320x240: a smaller picture is shown as it is, " \
+    "unusual colour sampling fails too). duration_s (0..3600, default 10; 0 keeps it up).\n" \
+    "The screen is only 320x240, so a bigger picture shows no more detail: it just takes longer to " \
+    "fetch, read and decode. Before putting a picture on the card, shrink it on your VM to fit 320x240 " \
+    "and save it as a baseline 4:2:0 JPEG, quality about 75 (a few tens of KB at most). " \
+    "A smaller picture is shown as it is, " \
     "centered on black; a larger one is shrunk to fit, down to 1/8 of its size, so one more than 8 times " \
     "the screen fails. It covers the face until the time is up, a tap, a talk or display.show_animation. " \
     "Returns width and height (the file's), shown_width and shown_height. It doesn't wait for your " \
@@ -144,7 +147,8 @@ const stackchan_help_t STACKCHAN_HELP[] = {
       "## timeline.stop\n"
       "No parameters. Stops the running timeline, or one waiting for your reply to end, and puts its "
       "sound, picture, LEDs and head back. stopped says whether there was one.\n" },
-    { "sd", "# microSD card\n" SD_PATHS SD_LIST SD_READ SD_WRITE SD_FETCH SD_DELETE SD_SHOW_IMAGE },
+    { "sd", "# microSD card\n" SD_PATHS SD_LIST SD_READ SD_WRITE SD_FETCH SD_DELETE
+            "To show a picture from the card, see topic sd.show_image.\n" },
     { "sd.list", SD_LIST SD_PATHS },
     { "sd.read", SD_READ SD_PATHS },
     { "sd.write", SD_WRITE SD_PATHS },
