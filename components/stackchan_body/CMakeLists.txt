@@ -5,6 +5,7 @@ idf_component_register(
     PRIV_REQUIRES esp_driver_uart esp_driver_i2c esp_driver_gpio esp_timer vfs fatfs minimp3
     REQUIRES mbedtls
     EMBED_FILES "sounds/camera_shutter.ogg"
+    LDFRAGMENTS "linker.lf"
 )
 
 # The USB console's ">sc" commands (stackchan_control.inc, tools/stackchan.py).

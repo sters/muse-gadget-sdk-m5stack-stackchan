@@ -48,14 +48,57 @@ what `display.draw_url` uses), with esp_new_jpeg's decoder: baseline JPEG
 only. It doesn't wait for Muse's voice, so a picture, a sound with `now` and
 the head can all go at once.
 
-The camera's DMA buffer comes from internal RAM, of which the Muse UI leaves
-little, so `sdkconfig.stackchan` shrinks it to 12 KB
-(`CONFIG_CAM_CTRL_DVP_DMA_BUFFER_SIZE`). Measured with `tools/stackchan.py`
-and Muse connected, about 24 KB of internal RAM is free; the camera's stream
-takes about 16 KB of it and the JPEG decoder about 15 KB, so the two never
-run at once, and this layer's tasks keep their stacks in PSRAM. A build directory configured before a
-change to the layer's settings keeps its old `sdkconfig`: delete
-`build/sdkconfig` (it holds your SDK token, so set that again) and rebuild.
+A build directory configured before a change to the layer's settings keeps
+its old `sdkconfig`: delete `build/sdkconfig` (it holds your SDK token, so
+set that again) and rebuild.
+
+## Memory
+
+The CoreS3 has 8 MB of PSRAM, with over 3 MB of it free, but only the chip's
+internal RAM serves DMA, some drivers and code that must run without the
+cache, and the SDK's Wi-Fi, BLE, TLS and UI leave little of that. Running
+out shows up as a failed camera capture ("no mem for DVP DMA buffer") or a
+picture that won't decode, so this layer keeps to these rules:
+
+- **Anything that can live in PSRAM does.** This layer's buffers (files,
+  pictures, base64, timelines) and its worker tasks' stacks are allocated
+  from PSRAM (`heap_caps_malloc(..., MALLOC_CAP_SPIRAM)`,
+  `xTaskCreatePinnedToCoreWithCaps(..., MALLOC_CAP_SPIRAM)`). Its own
+  statics in internal RAM come to about 0.2 KB.
+- **The big internal users take turns.** The camera's stream needs about
+  16 KB of internal RAM and the JPEG decoder about 15 KB, so a mutex keeps a
+  capture and an `sd.show_image` (or a timeline's picture) from running at
+  once. A capture copies the frame to PSRAM and encodes it after the stream
+  stops.
+- **Buffers are no bigger than the hardware needs.** The camera's DMA buffer
+  is 12 KB, not 32 KB (`CONFIG_CAM_CTRL_DVP_DMA_BUFFER_SIZE` in
+  `sdkconfig.stackchan`), and the camera runs at 320x240; that file's notes
+  say why.
+- **Code that doesn't have to be in IRAM isn't.** esp_new_jpeg and
+  esp_audio_codec mark their inner loops for IRAM, which held about 10 KB of
+  internal RAM all the time for code that only runs while a picture or
+  sound is decoded. `components/stackchan_body/linker.lf` places it in flash
+  instead, run through the cache.
+- **The SDK's own settings stay as they are.** Its BLE controller, Wi-Fi and
+  lwIP buffers, TLS buffers and the 64 KB it keeps for DMA
+  (`CONFIG_HOMEHUB_DMA_RESERVE_KB`) are sized for pairing and the link to
+  Muse; shrinking them from this layer risks those.
+
+Measured with `tools/stackchan.py mem` a minute after boot, Muse connected:
+
+| | Before `linker.lf` | After |
+|---|---|---|
+| Internal RAM free | 25.8 KB | 36.1 KB |
+| Its largest block | 14.8 KB | 24.6 KB |
+| `sd.show_image`, 320x240 JPEG | 103 ms | 97 ms |
+| `sd.show_image`, 1280x960 JPEG | 248 ms | 256 ms |
+
+Each time is the median of five calls, measured round trip over USB. The
+opus sounds played for their full length either way.
+
+To check a change of your own, compare `tools/stackchan.py mem` before and
+after it, idle and right after using what you changed: `internal_min` is the
+lowest internal RAM has been since boot.
 
 ## Layout
 

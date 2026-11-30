@@ -1,0 +1,21 @@
+# The JPEG and audio decoders mark their inner loops IRAM_ATTR, which keeps
+# about 10 KB of internal RAM for code that only runs during sd.show_image
+# and audio.play. Internal RAM is what the device runs short of (the README's
+# "Memory"), so that code runs from flash through the cache instead.
+[sections:stackchan_codec_iram]
+entries:
+    .iram1+
+
+[scheme:stackchan_codec_flash]
+entries:
+    stackchan_codec_iram -> flash_text
+
+[mapping:stackchan_jpeg]
+archive: libesp_new_jpeg.a
+entries:
+    * (stackchan_codec_flash)
+
+[mapping:stackchan_audio_codec]
+archive: libesp_audio_codec.a
+entries:
+    * (stackchan_codec_flash)
