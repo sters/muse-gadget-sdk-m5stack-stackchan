@@ -156,10 +156,17 @@ void stackchan_touch_zones(uint8_t output, uint8_t zones[3]);
 typedef struct {
     int state;
     int start_pos;
+    int pending;
 } stackchan_touch_tracker_t;
 
 void stackchan_touch_reset(stackchan_touch_tracker_t *t);
 stackchan_gesture_t stackchan_touch_update(stackchan_touch_tracker_t *t, const uint8_t zones[3]);
+/* After readings were ignored as the head moved: a hand already on the head
+ * carries on as the same touch, not a new press. */
+void stackchan_touch_resume(stackchan_touch_tracker_t *t, const uint8_t zones[3]);
+/* Every zone at once: what a fast head move leaves the Si12T reading, stuck
+ * there for seconds, until its reference is reset. */
+bool stackchan_touch_all_zones(const uint8_t zones[3]);
 
 /* A picture's size on a max_w x max_h screen: as it is when it fits, else
  * shrunk about proportionally to multiples of 8 (the JPEG decoder's scale

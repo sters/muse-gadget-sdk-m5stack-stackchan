@@ -48,6 +48,13 @@ what `display.draw_url` uses), with esp_new_jpeg's decoder: baseline JPEG
 only. It doesn't wait for Muse's voice, so a picture, a sound with `now` and
 the head can all go at once.
 
+A stroke along the head's touch strip gets a wiggle and a pink glow from the
+device itself; a touch alone doesn't. Its sensor (Si12T) sometimes reads a
+touch with nobody there, lighting all three zones at once, and does so for
+seconds after a fast head move. So a touch counts only once held for 0.12 s,
+starting in one or two zones, and not while the head moves; such a misread
+stays in one place and never makes a stroke.
+
 A build directory configured before a change to the layer's settings keeps
 its old `sdkconfig`: delete `build/sdkconfig` (it holds your SDK token, so
 set that again) and rebuild.

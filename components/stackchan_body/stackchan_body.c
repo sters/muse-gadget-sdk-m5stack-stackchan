@@ -51,6 +51,9 @@ static const char *TAG = "stackchan";
 
 #define TICK_MS 20                /* M5 drives the servos at 50 Hz */
 #define TOUCH_EVERY 2             /* ticks: 25 Hz */
+/* The Si12T misreads while the head moves fast (every zone on, for seconds),
+ * so readings count only once the head has been still this long. */
+#define TOUCH_SETTLE_MS 300
 #define READBACK_EVERY 10         /* ticks: present positions at 5 Hz */
 #define REST_PITCH_DEG 15.0f
 
@@ -183,6 +186,16 @@ static bool touch_init(i2c_master_bus_handle_t bus)
         return false;
     }
     return true;
+}
+
+/* Recalibrates every channel to what it reads now. */
+static void touch_reset_reference(void)
+{
+    reg_write(s_touch, TOUCH_REG_REF_RST1, 0xFF);
+    reg_write(s_touch, TOUCH_REG_REF_RST1 + 1, 0xFF);
+    vTaskDelay(pdMS_TO_TICKS(5));
+    reg_write(s_touch, TOUCH_REG_REF_RST1, 0x00);
+    reg_write(s_touch, TOUCH_REG_REF_RST1 + 1, 0x00);
 }
 
 /* ---- Servos ---- */
@@ -389,7 +402,7 @@ static void motion_step(body_t *b, int64_t now)
     b->next_frame_us = now + f->hold_ms * 1000LL;
 }
 
-/* A pat: a small wiggle around wherever the head is, and a pink glow. */
+/* Answering a stroke: a small wiggle around wherever the head is, and a pink glow. */
 static void head_pat(body_t *b, int64_t now)
 {
     if (b->servos && !b->motion) {
@@ -519,6 +532,8 @@ static void body_task(void *arg)
     b.cmd_yaw = b.target_yaw = yaw;
     b.cmd_pitch = b.target_pitch = pitch;
     stackchan_touch_tracker_t tracker;
+    int64_t still_since_us = 0;
+    bool touch_ignored = false;
     stackchan_touch_reset(&tracker);
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -540,6 +555,11 @@ static void body_task(void *arg)
         }
         int64_t now = esp_timer_get_time();
 
+        if (b.motion || b.cmd_yaw != b.target_yaw || b.cmd_pitch != b.target_pitch) {
+            still_since_us = 0;
+        } else if (!still_since_us) {
+            still_since_us = now;
+        }
         uint8_t zones[3] = { 0 };
         stackchan_gesture_t gesture = STACKCHAN_GESTURE_NONE;
         bool touch_read = false;
@@ -547,15 +567,29 @@ static void body_task(void *arg)
             uint8_t out;
             if (reg_read(s_touch, TOUCH_REG_OUTPUT1, &out) == ESP_OK) {
                 stackchan_touch_zones(out, zones);
-                gesture = stackchan_touch_update(&tracker, zones);
                 touch_read = true;
+                if (!still_since_us || now - still_since_us < TOUCH_SETTLE_MS * 1000LL) {
+                    memset(zones, 0, sizeof(zones));
+                    touch_ignored = true;
+                } else if (touch_ignored) {
+                    touch_ignored = false;
+                    if (stackchan_touch_all_zones(zones)) {
+                        ESP_LOGI(TAG, "touch reads every zone after a move: resetting its reference");
+                        touch_reset_reference();
+                        memset(zones, 0, sizeof(zones));
+                    }
+                    stackchan_touch_resume(&tracker, zones);
+                } else {
+                    gesture = stackchan_touch_update(&tracker, zones);
+                }
                 if (gesture != STACKCHAN_GESTURE_NONE) {
                     ESP_LOGD(TAG, "touch 0x%02x -> %s (motion %s)", out, stackchan_gesture_name(gesture),
                              b.motion ? b.motion->name : "none");
                 }
             }
         }
-        if (gesture == STACKCHAN_GESTURE_PRESS) {
+        /* A stroke, not a touch: the Si12T's misreads stay in one place. */
+        if (gesture == STACKCHAN_GESTURE_SWIPE_FORWARD || gesture == STACKCHAN_GESTURE_SWIPE_BACKWARD) {
             head_pat(&b, now);
         }
 

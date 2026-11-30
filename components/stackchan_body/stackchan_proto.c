@@ -14,6 +14,8 @@
 
 #define SCS_DEG_PER_STEP 0.3125f
 #define SWIPE_THRESHOLD 40
+/* Reads in a row (at 25 Hz) before a touch counts: the Si12T flickers. */
+#define TOUCH_PRESS_READS 3
 
 enum { TOUCH_IDLE, TOUCH_TOUCHED, TOUCH_SWIPING };
 
@@ -328,6 +330,7 @@ void stackchan_touch_reset(stackchan_touch_tracker_t *t)
 {
     t->state = TOUCH_IDLE;
     t->start_pos = 0;
+    t->pending = 0;
 }
 
 stackchan_gesture_t stackchan_touch_update(stackchan_touch_tracker_t *t, const uint8_t zones[3])
@@ -335,9 +338,17 @@ stackchan_gesture_t stackchan_touch_update(stackchan_touch_tracker_t *t, const u
     bool touched = zones[0] || zones[1] || zones[2];
     switch (t->state) {
     case TOUCH_IDLE:
-        if (touched) {
-            t->state = TOUCH_TOUCHED;
+        /* Its misreads light every zone at once; a hand lands on one or two first. */
+        if (!touched || (t->pending == 0 && stackchan_touch_all_zones(zones))) {
+            t->pending = 0;
+            break;
+        }
+        if (t->pending++ == 0) {
             t->start_pos = touch_position(zones);
+        }
+        if (t->pending >= TOUCH_PRESS_READS) {
+            t->state = TOUCH_TOUCHED;
+            t->pending = 0;
             return STACKCHAN_GESTURE_PRESS;
         }
         break;
@@ -361,6 +372,20 @@ stackchan_gesture_t stackchan_touch_update(stackchan_touch_tracker_t *t, const u
         break;
     }
     return STACKCHAN_GESTURE_NONE;
+}
+
+void stackchan_touch_resume(stackchan_touch_tracker_t *t, const uint8_t zones[3])
+{
+    stackchan_touch_reset(t);
+    if (zones[0] || zones[1] || zones[2]) {
+        t->state = TOUCH_TOUCHED;
+        t->start_pos = touch_position(zones);
+    }
+}
+
+bool stackchan_touch_all_zones(const uint8_t zones[3])
+{
+    return zones[0] && zones[1] && zones[2];
 }
 
 stackchan_audio_kind_t stackchan_audio_kind(const uint8_t *h, size_t len)

@@ -102,15 +102,17 @@ const stackchan_help_t STACKCHAN_HELP[] = {
       "both: 6 LEDs a side), effect (solid, pulse: breathes every 2 s, blink: every second, rainbow: cycles "
       "the hues every 3 s at that brightness), duration_s (0..3600; 0 or absent keeps it on, otherwise that "
       "side goes dark after).\n"
-      "The LEDs are the robot's own, for mood or a signal; they aren't room lights. A head pat glows pink "
-      "for 3 s over whatever is set, then it comes back.\n" },
+      "The LEDs are the robot's own, for mood or a signal; they aren't room lights. A stroke on the head glows "
+      "pink for 3 s over whatever is set, then it comes back.\n" },
     { "stackchan.status",
       "## stackchan.status\n"
       "No parameters. Returns ready, parts (servos, leds, head_touch: whether each answered at start-up), "
       "head (yaw, pitch, target_yaw, target_pitch, torque, motion), and head_touch (pats and strokes since "
-      "boot, touched_now, last_gesture: press, release, swipe_forward or swipe_backward, and "
-      "last_gesture_age_s).\n"
-      "A pat is answered on the device itself (a wiggle and a pink glow); the counts tell you it happened.\n" },
+      "boot, touched_now, zones: the three zones' strengths 0..3, last_gesture: press, release, "
+      "swipe_forward or swipe_backward, and last_gesture_age_s).\n"
+      "A stroke along the head is answered on the device itself (a wiggle and a pink glow); a touch alone "
+      "isn't. The counts tell you it happened. Touches don't count while the head moves: the sensor "
+      "misreads then.\n" },
     { "camera.capture",
       "## camera.capture\n"
       "No parameters. Takes one 320x240 JPEG from the camera in the face, above the screen, in about 2 s, "

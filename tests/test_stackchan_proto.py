@@ -129,17 +129,45 @@ static void test_touch(void)
     stackchan_touch_tracker_t t;
     stackchan_touch_reset(&t);
     assert(feed(&t, 0x00) == STACKCHAN_GESTURE_NONE);
-    assert(feed(&t, 0x03) == STACKCHAN_GESTURE_PRESS);           /* zone 0 */
-    assert(feed(&t, 0x01) == STACKCHAN_GESTURE_NONE);            /* lighter, same place */
+    assert(feed(&t, 0x03) == STACKCHAN_GESTURE_NONE);            /* zone 0, not yet held */
+    assert(feed(&t, 0x00) == STACKCHAN_GESTURE_NONE);            /* a flicker: no press */
+    assert(feed(&t, 0x03) == STACKCHAN_GESTURE_NONE);
+    assert(feed(&t, 0x03) == STACKCHAN_GESTURE_NONE);
+    assert(feed(&t, 0x01) == STACKCHAN_GESTURE_PRESS);           /* the third read in a row */
     assert(feed(&t, 0x07) == STACKCHAN_GESTURE_NONE);            /* zones 0 and 1: delta 25 */
     assert(feed(&t, 0x00) == STACKCHAN_GESTURE_RELEASE);
-    assert(feed(&t, 0x03) == STACKCHAN_GESTURE_PRESS);
-    assert(feed(&t, 0x30) == STACKCHAN_GESTURE_SWIPE_FORWARD);   /* zone 2 */
+    feed(&t, 0x03);
+    feed(&t, 0x03);
+    assert(feed(&t, 0x0c) == STACKCHAN_GESTURE_PRESS);           /* moving on to zone 1 */
+    assert(feed(&t, 0x30) == STACKCHAN_GESTURE_SWIPE_FORWARD);   /* zone 2, from zone 0 */
     assert(feed(&t, 0x30) == STACKCHAN_GESTURE_NONE);
     assert(feed(&t, 0x00) == STACKCHAN_GESTURE_RELEASE);
+    feed(&t, 0x30);
+    feed(&t, 0x30);
     assert(feed(&t, 0x30) == STACKCHAN_GESTURE_PRESS);
     assert(feed(&t, 0x03) == STACKCHAN_GESTURE_SWIPE_BACKWARD);
+    assert(feed(&t, 0x00) == STACKCHAN_GESTURE_RELEASE);
+    for (int i = 0; i < 50; i++) {
+        assert(feed(&t, i % 2 ? 0x3f : 0x2a) == STACKCHAN_GESTURE_NONE);   /* a misread: every zone */
+    }
+    assert(feed(&t, 0x00) == STACKCHAN_GESTURE_NONE);
     assert(!strcmp(stackchan_gesture_name(STACKCHAN_GESTURE_SWIPE_BACKWARD), "swipe_backward"));
+
+    stackchan_touch_zones(0x03, zones);
+    stackchan_touch_resume(&t, zones);
+    assert(feed(&t, 0x03) == STACKCHAN_GESTURE_NONE);            /* the same hand: no new press */
+    assert(feed(&t, 0x30) == STACKCHAN_GESTURE_SWIPE_FORWARD);
+    assert(feed(&t, 0x00) == STACKCHAN_GESTURE_RELEASE);
+    stackchan_touch_zones(0x00, zones);
+    stackchan_touch_resume(&t, zones);
+    feed(&t, 0x03);
+    feed(&t, 0x03);
+    assert(feed(&t, 0x03) == STACKCHAN_GESTURE_PRESS);
+
+    stackchan_touch_zones(0x2a, zones);
+    assert(stackchan_touch_all_zones(zones));
+    stackchan_touch_zones(0x0f, zones);
+    assert(!stackchan_touch_all_zones(zones));
 }
 
 static void test_sd_path(void)

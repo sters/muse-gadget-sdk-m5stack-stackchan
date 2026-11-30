@@ -414,6 +414,8 @@ static cJSON *stackchan_status_result(void) {
         cJSON_AddNumberToObject(touch, "pats", st.pats);
         cJSON_AddNumberToObject(touch, "strokes", st.strokes);
         cJSON_AddBoolToObject(touch, "touched_now", st.zones[0] || st.zones[1] || st.zones[2]);
+        cJSON *zones = cJSON_AddArrayToObject(touch, "zones");
+        for (int i = 0; i < 3; i++) cJSON_AddItemToArray(zones, cJSON_CreateNumber(st.zones[i]));
         if (st.last_gesture_us) {
             cJSON_AddStringToObject(touch, "last_gesture", stackchan_gesture_name(st.last_gesture));
             cJSON_AddNumberToObject(touch, "last_gesture_age_s",
